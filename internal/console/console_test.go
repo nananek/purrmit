@@ -367,16 +367,19 @@ func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	})
 	m.Refresh()
 	s := m.Render(80, 24)
-	if row := screenRow(s, 0); !strings.Contains(row, "hostname: kts_sz@ayaka") || !strings.Contains(row, "cwd: ~/repos/purrmit") {
+	if row := screenRow(s, 0); !strings.Contains(row, "running as: kts_sz@ayaka") || strings.Contains(row, "default cwd") {
 		t.Fatalf("connection row 0 = %q", row)
 	}
-	if row := screenRow(s, 1); !strings.Contains(row, "ssh: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net request") {
+	if row := screenRow(s, 1); !strings.Contains(row, "default cwd: ~/repos/purrmit") {
 		t.Fatalf("connection row 1 = %q", row)
 	}
-	if row := screenRow(s, 2); !strings.Contains(row, "[待ち (1)]") {
+	if row := screenRow(s, 2); !strings.Contains(row, "command to connect: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net request") {
+		t.Fatalf("connection row 2 = %q", row)
+	}
+	if row := screenRow(s, 3); !strings.Contains(row, "[待ち (1)]") {
 		t.Fatalf("tab row = %q", row)
 	}
-	if row := screenRow(s, 3); !strings.Contains(row, "p1") {
+	if row := screenRow(s, 4); !strings.Contains(row, "p1") {
 		t.Fatalf("list row = %q", row)
 	}
 	for y := 0; y < 24; y++ {
@@ -396,7 +399,7 @@ func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	})
 	m.Refresh()
 	s = m.Render(80, 24)
-	if row := screenRow(s, 0); !strings.Contains(row, "cwd: ~") || strings.Contains(row, "/home/kts_sz") {
+	if row := screenRow(s, 1); !strings.Contains(row, "default cwd: ~") || strings.Contains(row, "/home/kts_sz") {
 		t.Fatalf("home cwd row = %q", row)
 	}
 }

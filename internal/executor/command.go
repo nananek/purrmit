@@ -16,11 +16,11 @@ func ResolveLocalCwd(target config.Target, requestCwd string) (string, error) {
 	if target.Cwd != "" {
 		return target.Cwd, nil
 	}
-	home, err := os.UserHomeDir()
+	cwd, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("resolve home directory: %w", err)
+		return "", fmt.Errorf("resolve working directory: %w", err)
 	}
-	return home, nil
+	return cwd, nil
 }
 
 // ResolveSSHCwd returns the working directory to cd into before a remote

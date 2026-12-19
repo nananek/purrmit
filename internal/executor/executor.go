@@ -270,13 +270,9 @@ func (h *processHandle) Interrupt(sig Signal) error {
 }
 
 func startLocal(spec Spec) (Handle, error) {
-	cwd := spec.Cwd
-	if cwd == "" {
-		var err error
-		cwd, err = os.UserHomeDir()
-		if err != nil {
-			return nil, fmt.Errorf("resolve working directory: %w", err)
-		}
+	cwd, err := ResolveLocalCwd(spec.Target, spec.Cwd)
+	if err != nil {
+		return nil, fmt.Errorf("resolve working directory: %w", err)
 	}
 	info, err := os.Stat(cwd)
 	if err != nil {

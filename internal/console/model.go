@@ -507,7 +507,11 @@ func (m *Model) dims() (int, int) {
 
 func (m *Model) pageHeight() int {
 	_, h := m.dims()
-	l := layoutForTop(80, h, m.topRows())
+	w := m.width
+	if w <= 0 {
+		w = 80
+	}
+	l := layoutForTop(w, h, m.topRows())
 	if l.contentH < 1 {
 		return 1
 	}
@@ -564,11 +568,23 @@ func layoutForTop(w, h, topRows int) layout {
 	}
 }
 
-func (m *Model) topRows() int {
-	if m.conn.hasInfo() {
-		return 2
+func (m *Model) connectionLines() []string {
+	if !m.conn.hasInfo() {
+		return nil
 	}
-	return 0
+	cwd := abbreviateHome(m.conn.LocalCwd, m.conn.HomeDir)
+	if cwd == "" {
+		cwd = "(なし)"
+	}
+	return []string{
+		"running as: " + Sanitize(m.conn.ExecutionHost),
+		"default cwd: " + Sanitize(cwd),
+		"command to connect: " + Sanitize(m.conn.sshCommand()),
+	}
+}
+
+func (m *Model) topRows() int {
+	return len(m.connectionLines())
 }
 
 func (m *Model) Render(w, h int) *Screen {
@@ -630,21 +646,13 @@ func drawTooSmall(s *Screen, w, h int) {
 }
 
 func (m *Model) drawConnection(s *Screen, w int) {
-	if !m.conn.hasInfo() {
-		return
-	}
 	innerW := w - 2
 	if innerW < 1 {
 		innerW = 1
 	}
-	cwd := abbreviateHome(m.conn.LocalCwd, m.conn.HomeDir)
-	line1 := "hostname: " + m.conn.ExecutionHost
-	if cwd != "" {
-		line1 += "  cwd: " + cwd
+	for i, line := range m.connectionLines() {
+		s.Put(1, i, TruncateToWidth(line, innerW), AttrNormal, innerW)
 	}
-	line2 := "ssh: " + m.conn.sshCommand()
-	s.Put(1, 0, TruncateToWidth(Sanitize(line1), innerW), AttrNormal, innerW)
-	s.Put(1, 1, TruncateToWidth(Sanitize(line2), innerW), AttrNormal, innerW)
 }
 
 func (m *Model) drawHeader(s *Screen, l layout, w int) {

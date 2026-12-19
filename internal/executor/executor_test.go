@@ -70,6 +70,25 @@ func TestCommandHelpers(t *testing.T) {
 	}
 }
 
+func TestResolveLocalCwd(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveLocalCwd(config.Target{Type: "local"}, "")
+	if err != nil || got != wd {
+		t.Fatalf("default cwd = %q, err=%v; want %q", got, err, wd)
+	}
+	got, err = ResolveLocalCwd(config.Target{Type: "local", Cwd: "/target/cwd"}, "")
+	if err != nil || got != "/target/cwd" {
+		t.Fatalf("target cwd = %q, err=%v", got, err)
+	}
+	got, err = ResolveLocalCwd(config.Target{Type: "local", Cwd: "/target/cwd"}, "/request/cwd")
+	if err != nil || got != "/request/cwd" {
+		t.Fatalf("request cwd = %q, err=%v", got, err)
+	}
+}
+
 func TestLocalStdoutStderrExitAndEnv(t *testing.T) {
 	t.Setenv("PURRMIT_TEST_ENV", "env-value")
 	spec := localSpec(t, `printf '%s' "$PURRMIT_TEST_ENV"; printf 'err' >&2; exit 7`, 5*time.Second)
@@ -130,6 +149,29 @@ func TestLocalCwdAndStdin(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
 	if len(lines) < 2 || lines[0] != dir || lines[1] != "eof" {
 		t.Fatalf("output = %q", out.String())
+	}
+
+	// Empty cwd inherits the process working directory (where purrmit started).
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err = NewRunner().Start(Spec{Target: config.Target{Type: "local"}, Command: "pwd", Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, events = collect(h)
+	if res.Code != 0 {
+		t.Fatalf("default cwd code = %d", res.Code)
+	}
+	var defaultOut strings.Builder
+	for _, ev := range events {
+		if ev.Stream == StreamStdout {
+			defaultOut.Write(ev.Data)
+		}
+	}
+	if got := strings.TrimSpace(defaultOut.String()); got != wd {
+		t.Fatalf("default cwd output = %q, want %q", got, wd)
 	}
 
 	// Missing cwd must fail before start, returning an error (not a Handle).
