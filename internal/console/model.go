@@ -10,6 +10,7 @@ import (
 
 	"github.com/nananek/purrmit/internal/approval"
 	"github.com/nananek/purrmit/internal/executor"
+	"github.com/nananek/purrmit/internal/protocol"
 )
 
 type Controller interface {
@@ -848,20 +849,56 @@ func (m *Model) drawDetail(s *Screen, l layout) {
 		if idx >= len(rows) {
 			break
 		}
-		s.Put(1, l.contentTop+j, rows[idx], AttrNormal, innerW)
+		x := 1
+		remaining := innerW
+		for _, seg := range rows[idx].segments {
+			if remaining <= 0 {
+				break
+			}
+			used := s.Put(x, l.contentTop+j, seg.text, seg.attr, remaining)
+			x += used
+			remaining -= used
+		}
 	}
 }
 
-func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendingCount int) []string {
+// detailRow is one display row of the detail view, made of segments
+// with their own attributes. Numbered text (explanations, commands and
+// file contents) puts the line number in a plain segment and the body
+// in a bold one, so the numbers do not compete with the text the user
+// is checking.
+type detailRow struct {
+	segments []detailSegment
+}
+
+type detailSegment struct {
+	text string
+	attr Attr
+}
+
+func plainRow(text string) detailRow {
+	return detailRow{segments: []detailSegment{{text: text, attr: AttrNormal}}}
+}
+
+func (r detailRow) text() string {
+	var b strings.Builder
+	for _, seg := range r.segments {
+		b.WriteString(seg.text)
+	}
+	return b.String()
+}
+
+func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendingCount int) []detailRow {
 	if width < 10 {
 		width = 10
 	}
-	var rows []string
+	var rows []detailRow
 	add := func(s string) {
 		for _, line := range wrapPlain(s, width) {
-			rows = append(rows, line)
+			rows = append(rows, plainRow(line))
 		}
 	}
+	blank := func() { rows = append(rows, plainRow("")) }
 	tags := strings.Join(e.Peer.Tags, ", ")
 	if tags == "" {
 		tags = "(なし)"
@@ -894,7 +931,11 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 
 	if e.Target.Type == "local" {
 		add("実行場所: このマシン（ゲートウェイ）")
-		add("※ local は手元のファイルや接続したデバイスを使えるコマンドです")
+		if protocol.IsFileKind(e.Kind) {
+			add("※ local は手元のファイルを読み書きします")
+		} else {
+			add("※ local は手元のファイルや接続したデバイスを使えるコマンドです")
+		}
 		add("cwd: " + e.Cwd)
 	} else {
 		portInfo := "既定ポート"
@@ -908,20 +949,66 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 			add("cwd: " + e.Cwd)
 		}
 	}
-	rows = append(rows, "")
+	blank()
 	add("説明（エージェントが書いた未検証のテキスト）:")
 	rows = append(rows, formatNumberedRows(e.Explanation, width)...)
-	rows = append(rows, "")
-	add("実行されるコマンド全文:")
-	rows = append(rows, formatNumberedRows(e.Command, width)...)
-	rows = append(rows, "")
-	if e.Target.Type == "local" {
-		add("※ local: この文字列を /bin/sh -c で実行します")
-	} else {
-		add("※ ssh: この文字列をリモートで実行します")
+	blank()
+	switch e.Kind {
+	case protocol.KindFetch:
+		add("ファイルの読み取り (fetch):")
+		add("path: " + e.Path)
+		blank()
+		add("※ 認可すると、このファイルの内容をそのままエージェントへ送ります")
+	case protocol.KindCreate, protocol.KindEdit:
+		if e.Kind == protocol.KindCreate {
+			add("ファイルの新規作成 (create):")
+		} else {
+			add("ファイルの編集 (edit):")
+		}
+		add("path: " + e.Path)
+		if e.Kind == protocol.KindCreate {
+			add(fmt.Sprintf("mode: %04o", e.Mode))
+		} else {
+			add("現在の内容の SHA-256 (expected_sha256):")
+			add("  " + e.ExpectedSHA256)
+		}
+		if e.Kind == protocol.KindCreate {
+			contentSHA := protocol.Snapshot{Kind: e.Kind, Content: e.Content}.ContentSHA256()
+			add(fmt.Sprintf("新しい内容: %d バイト, SHA-256 %s", len(e.Content), contentSHA))
+		} else {
+			patchSHA := protocol.Snapshot{Kind: e.Kind, Patch: e.Patch}.PatchSHA256()
+			add(fmt.Sprintf("patch: %d バイト, SHA-256 %s", len(e.Patch), patchSHA))
+		}
+		blank()
+		if e.Kind == protocol.KindCreate {
+			add("※ 既にあるファイルは上書きしません。ある場合は失敗します")
+		} else {
+			add("※ 現在の内容の SHA-256 が上と一致しない場合は書き込みません")
+		}
+		blank()
+		if e.Kind == protocol.KindEdit {
+			add("差分（patch）:")
+			rows = append(rows, formatPatchRows(e.Patch, width)...)
+		} else {
+			add("新しい内容全文:")
+			if e.Content == "" {
+				add("(空のファイル)")
+			} else {
+				rows = append(rows, formatNumberedRows(e.Content, width)...)
+			}
+		}
+	default:
+		add("実行されるコマンド全文:")
+		rows = append(rows, formatNumberedRows(e.Command, width)...)
+		blank()
+		if e.Target.Type == "local" {
+			add("※ local: この文字列を /bin/sh -c で実行します")
+		} else {
+			add("※ ssh: この文字列をリモートで実行します")
+		}
 	}
 	if running {
-		rows = append(rows, "")
+		blank()
 		add("標準出力・標準エラー（末尾）:")
 		if e.OutputDroppedBytes > 0 {
 			add(fmt.Sprintf("※ 先頭 %d バイトは表示用に保持していません", e.OutputDroppedBytes))
@@ -946,9 +1033,9 @@ type outputLine struct {
 // Output is untrusted: every line goes through Sanitize (via
 // LayoutNumbered) so OSC, CSI and other control sequences are shown as
 // visible escapes and never reach the terminal.
-func formatOutputRows(events []executor.OutputEvent, width int) []string {
+func formatOutputRows(events []executor.OutputEvent, width int) []detailRow {
 	if len(events) == 0 {
-		return []string{"(まだ出力はありません)"}
+		return []detailRow{plainRow("(まだ出力はありません)")}
 	}
 	var lines []outputLine
 	var cur []byte
@@ -990,7 +1077,7 @@ func formatOutputRows(events []executor.OutputEvent, width int) []string {
 		flush()
 	}
 	if len(lines) == 0 {
-		return []string{"(まだ出力はありません)"}
+		return []detailRow{plainRow("(まだ出力はありません)")}
 	}
 	omitted := 0
 	if len(lines) > maxDisplayedOutputLines {
@@ -1002,9 +1089,9 @@ func formatOutputRows(events []executor.OutputEvent, width int) []string {
 	if contentWidth < 1 {
 		contentWidth = 1
 	}
-	var rows []string
+	var rows []detailRow
 	if omitted > 0 {
-		rows = append(rows, fmt.Sprintf("※ 前の %d 行は表示していません", omitted))
+		rows = append(rows, plainRow(fmt.Sprintf("※ 前の %d 行は表示していません", omitted)))
 	}
 	for _, line := range lines {
 		prefix := "out | "
@@ -1012,11 +1099,14 @@ func formatOutputRows(events []executor.OutputEvent, width int) []string {
 			prefix = "err | "
 		}
 		for _, r := range LayoutNumbered(line.text, contentWidth) {
+			p := prefix
 			if r.Continue {
-				rows = append(rows, "    -> "+r.Text)
-			} else {
-				rows = append(rows, prefix+r.Text)
+				p = "    -> "
 			}
+			rows = append(rows, detailRow{segments: []detailSegment{
+				{text: p, attr: AttrNormal},
+				{text: r.Text, attr: AttrBold},
+			}})
 		}
 	}
 	return rows

@@ -18,6 +18,8 @@ import (
 	"github.com/nananek/purrmit/internal/config"
 	"github.com/nananek/purrmit/internal/console"
 	"github.com/nananek/purrmit/internal/executor"
+	"github.com/nananek/purrmit/internal/fileop"
+	"github.com/nananek/purrmit/internal/protocol"
 	"github.com/nananek/purrmit/internal/sshserver"
 	"github.com/nananek/purrmit/internal/tailnet"
 	"golang.org/x/term"
@@ -107,6 +109,15 @@ func run(args []string) error {
 		ApprovalTimeout: time.Duration(cfg.ApprovalTimeoutSec) * time.Second,
 		Audit:           auditLog,
 		Start: func(sub approval.Submission) (executor.Handle, error) {
+			if protocol.IsFileKind(sub.Snapshot.Kind) {
+				return fileop.Start(fileop.Spec{
+					TargetName: sub.Snapshot.Target,
+					Target:     sub.Target,
+					Snapshot:   sub.Snapshot,
+					Cwd:        sub.EffectiveCwd,
+					Timeout:    time.Duration(sub.Snapshot.TimeoutSec) * time.Second,
+				})
+			}
 			return runner.Start(executor.Spec{
 				TargetName: sub.Snapshot.Target,
 				Target:     sub.Target,

@@ -51,13 +51,25 @@ type Entry struct {
 	TargetName  string
 	Target      config.Target
 	Cwd         string
-	Command     string
-	TimeoutSec  int
-	Digest      string
-	Peer        PeerInfo
-	ReceivedAt  time.Time
-	ExpiresAt   time.Time
-	StartedAt   time.Time
+	// Kind is the request kind: "request" for a shell command, or
+	// "fetch" / "create" / "edit" for a file command. Command holds
+	// the shell command for KindCommand and a short summary such as
+	// "edit /path" for the file kinds. Path, Content, Patch,
+	// ExpectedSHA256 and Mode carry the file command details the
+	// console shows for approval.
+	Kind           string
+	Command        string
+	Path           string
+	Content        string
+	Patch          string
+	ExpectedSHA256 string
+	Mode           int
+	TimeoutSec     int
+	Digest         string
+	Peer           PeerInfo
+	ReceivedAt     time.Time
+	ExpiresAt      time.Time
+	StartedAt      time.Time
 	// Output is the retained tail of a running command's stdout and
 	// stderr, for display in the console. It is empty for pending
 	// entries. OutputDroppedBytes counts earlier output that was not
@@ -173,14 +185,20 @@ func (q *Queue) Submit(sub Submission) (*Pending, error) {
 	}
 	expires := now.Add(q.opts.ApprovalTimeout)
 	entry := Entry{
-		ID:          sub.ID,
-		Explanation: sub.Snapshot.Explanation,
-		TargetName:  sub.Snapshot.Target,
-		Target:      sub.Target,
-		Cwd:         sub.EffectiveCwd,
-		Command:     sub.ExecCommand,
-		TimeoutSec:  sub.Snapshot.TimeoutSec,
-		Digest:      sub.Digest,
+		ID:             sub.ID,
+		Explanation:    sub.Snapshot.Explanation,
+		TargetName:     sub.Snapshot.Target,
+		Target:         sub.Target,
+		Cwd:            sub.EffectiveCwd,
+		Kind:           sub.Snapshot.Kind,
+		Command:        sub.ExecCommand,
+		Path:           sub.Snapshot.Path,
+		Content:        sub.Snapshot.Content,
+		Patch:          sub.Snapshot.Patch,
+		ExpectedSHA256: sub.Snapshot.ExpectedSHA256,
+		Mode:           sub.Snapshot.Mode,
+		TimeoutSec:     sub.Snapshot.TimeoutSec,
+		Digest:         sub.Digest,
 		Peer: PeerInfo{
 			NodeName:       sub.Peer.NodeName,
 			Tags:           append([]string(nil), sub.Peer.Tags...),
@@ -540,7 +558,15 @@ func (q *Queue) logRequestLocked(e Entry) {
 		KeyComment:     e.Peer.KeyComment,
 		Target:         e.TargetName,
 		Cwd:            e.Cwd,
-		Command:        e.Command,
+		Kind:           e.Kind,
+		Command:        auditCommand(e),
+		Path:           e.Path,
+		ExpectedSHA256: e.ExpectedSHA256,
+		ContentSHA256:  contentSHA256(e),
+		ContentBytes:   contentBytes(e),
+		PatchSHA256:    patchSHA256(e),
+		PatchBytes:     patchBytes(e),
+		Mode:           auditMode(e),
 		Explanation:    e.Explanation,
 		TimeoutSec:     e.TimeoutSec,
 		Digest:         e.Digest,
@@ -605,4 +631,49 @@ func (q *Queue) logExecutionError(id string, at time.Time, err error) {
 		EndTime:   audit.TimeString(at),
 		Error:     err.Error(),
 	})
+}
+
+// auditCommand returns the command text for the audit log. File
+// commands have no shell command; their path and content hash are
+// logged in their own fields instead of a synthesized command string.
+func auditCommand(e Entry) string {
+	if protocol.IsFileKind(e.Kind) {
+		return ""
+	}
+	return e.Command
+}
+
+func contentSHA256(e Entry) string {
+	if e.Kind != protocol.KindCreate {
+		return ""
+	}
+	return protocol.Snapshot{Kind: e.Kind, Content: e.Content}.ContentSHA256()
+}
+
+func contentBytes(e Entry) int {
+	if e.Kind != protocol.KindCreate {
+		return 0
+	}
+	return len(e.Content)
+}
+
+func patchSHA256(e Entry) string {
+	if e.Kind != protocol.KindEdit {
+		return ""
+	}
+	return protocol.Snapshot{Kind: e.Kind, Patch: e.Patch}.PatchSHA256()
+}
+
+func patchBytes(e Entry) int {
+	if e.Kind != protocol.KindEdit {
+		return 0
+	}
+	return len(e.Patch)
+}
+
+func auditMode(e Entry) string {
+	if e.Kind != protocol.KindCreate {
+		return ""
+	}
+	return fmt.Sprintf("%04o", e.Mode)
 }

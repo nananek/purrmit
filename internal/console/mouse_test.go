@@ -353,7 +353,14 @@ func TestFormatOutputRowsSanitizes(t *testing.T) {
 		{Stream: executor.StreamStdout, Data: []byte("ld\n\x1b[31mred\x1b[0m \x1bPz\x1b\\ \x1b_Gi=1\x1b\\ done")},
 	}
 	rows := formatOutputRows(events, 78)
-	joined := strings.Join(rows, "\n")
+	var texts []string
+	for _, row := range rows {
+		texts = append(texts, row.text())
+		if len(row.segments) != 2 || row.segments[0].attr != AttrNormal || row.segments[1].attr != AttrBold {
+			t.Fatalf("output row segments = %+v, want plain prefix and bold body", row.segments)
+		}
+	}
+	joined := strings.Join(texts, "\n")
 	for _, want := range []string{"out | hello", "out | wor", "err | warn:", `\x1b]52;c;`, `\x07`, `\x1b]8;;`, "out | ld", `\x1b[31mred`, `\x1bPz`, `\x1b_Gi=1`} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("output rows missing %q:\n%s", want, joined)
@@ -363,7 +370,7 @@ func TestFormatOutputRowsSanitizes(t *testing.T) {
 		t.Fatalf("raw control sequence in output rows:\n%q", joined)
 	}
 
-	if rows := formatOutputRows(nil, 78); len(rows) != 1 || !strings.Contains(rows[0], "まだ出力はありません") {
+	if rows := formatOutputRows(nil, 78); len(rows) != 1 || !strings.Contains(rows[0].text(), "まだ出力はありません") {
 		t.Fatalf("empty output rows = %v", rows)
 	}
 }

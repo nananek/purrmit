@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +23,8 @@ import (
 	"github.com/nananek/purrmit/internal/approval"
 	"github.com/nananek/purrmit/internal/config"
 	"github.com/nananek/purrmit/internal/executor"
+	"github.com/nananek/purrmit/internal/fileop"
+	"github.com/nananek/purrmit/internal/protocol"
 	"github.com/nananek/purrmit/internal/tailnet"
 	"golang.org/x/crypto/ssh"
 )
@@ -99,6 +103,15 @@ func newTestEnv(t *testing.T, approvalTimeout time.Duration, maxPending int) *te
 		ApprovalTimeout: approvalTimeout,
 		Now:             time.Now,
 		Start: func(sub approval.Submission) (executor.Handle, error) {
+			if protocol.IsFileKind(sub.Snapshot.Kind) {
+				return fileop.Start(fileop.Spec{
+					TargetName: sub.Snapshot.Target,
+					Target:     sub.Target,
+					Snapshot:   sub.Snapshot,
+					Cwd:        sub.EffectiveCwd,
+					Timeout:    time.Duration(sub.Snapshot.TimeoutSec) * time.Second,
+				})
+			}
 			return runner.Start(executor.Spec{
 				TargetName: sub.Snapshot.Target,
 				Target:     sub.Target,
@@ -233,6 +246,10 @@ func eventNames(events []eventRecord) []string {
 }
 
 func runRequest(t *testing.T, client *ssh.Client, body string) ([]eventRecord, int) {
+	return runExec(t, client, "request", body)
+}
+
+func runExec(t *testing.T, client *ssh.Client, execName, body string) ([]eventRecord, int) {
 	t.Helper()
 	session, err := client.NewSession()
 	if err != nil {
@@ -244,8 +261,8 @@ func runRequest(t *testing.T, client *ssh.Client, body string) ([]eventRecord, i
 		t.Fatalf("StdoutPipe: %v", err)
 	}
 	session.Stdin = strings.NewReader(body)
-	if err := session.Start("request"); err != nil {
-		t.Fatalf("Start request: %v", err)
+	if err := session.Start(execName); err != nil {
+		t.Fatalf("Start %s: %v", execName, err)
 	}
 	raw, err := io.ReadAll(stdout)
 	if err != nil {
@@ -737,5 +754,105 @@ func TestLoadOrCreateHostKeyAndAuthorizedKeys(t *testing.T) {
 	}
 	if _, err := LoadAuthorizedKeys(authPath); err == nil {
 		t.Fatal("malformed authorized_keys must fail")
+	}
+}
+
+func stdoutText(events []eventRecord) string {
+	var b strings.Builder
+	for _, ev := range events {
+		if ev["event"] == "stdout" {
+			data, _ := base64.StdEncoding.DecodeString(ev["data"].(string))
+			b.Write(data)
+		}
+	}
+	return b.String()
+}
+
+func stderrText(events []eventRecord) string {
+	var b strings.Builder
+	for _, ev := range events {
+		if ev["event"] == "stderr" {
+			data, _ := base64.StdEncoding.DecodeString(ev["data"].(string))
+			b.Write(data)
+		}
+	}
+	return b.String()
+}
+
+func TestSSHFileCommands(t *testing.T) {
+	env := newTestEnv(t, 0, 0)
+	env.setPolicy(func(q *approval.Queue) { decidePendingOnce(q, approval.DecisionAllow, "") })
+	dir := t.TempDir()
+	// One request per connection, so dial for each file command.
+	run := func(execName string, m map[string]any) ([]eventRecord, int) {
+		b, _ := json.Marshal(m)
+		return runExec(t, mustDial(t, env), execName, string(b))
+	}
+
+	body := func(m map[string]any) map[string]any {
+		m["explanation"] = "ファイルを操作します"
+		m["target"] = "local"
+		m["cwd"] = dir
+		return m
+	}
+
+	events, status := run("create", body(map[string]any{
+		"path": "app.conf", "content": "key = 1\n",
+	}))
+	if status != 0 || !strings.Contains(stdoutText(events), "created app.conf") {
+		t.Fatalf("create status=%d events=%v stderr=%q", status, eventNames(events), stderrText(events))
+	}
+
+	// create must not overwrite.
+	events, status = run("create", body(map[string]any{
+		"path": "app.conf", "content": "overwrite\n",
+	}))
+	if status == 0 || !strings.Contains(stderrText(events), "already exists") {
+		t.Fatalf("second create status=%d stderr=%q", status, stderrText(events))
+	}
+
+	events, status = run("fetch", body(map[string]any{"path": "app.conf"}))
+	if status != 0 || stdoutText(events) != "key = 1\n" {
+		t.Fatalf("fetch status=%d out=%q", status, stdoutText(events))
+	}
+
+	// The file changes after the agent fetched it. An edit based on
+	// the fetched content is refused and leaves the file alone.
+	if err := os.WriteFile(filepath.Join(dir, "app.conf"), []byte("key = changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("key = 1\n"))
+	events, status = run("edit", body(map[string]any{
+		"path":            "app.conf",
+		"patch":           "@@ -1 +1 @@\n-key = 1\n+key = 2\n",
+		"expected_sha256": hex.EncodeToString(sum[:]),
+	}))
+	if status == 0 || !strings.Contains(stderrText(events), "sha256 mismatch") {
+		t.Fatalf("stale edit status=%d stderr=%q", status, stderrText(events))
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "app.conf"))
+	if err != nil || string(data) != "key = changed\n" {
+		t.Fatalf("file after stale edit = %q, %v", data, err)
+	}
+}
+
+func TestSSHFileCommandDeniedDoesNotTouchFile(t *testing.T) {
+	env := newTestEnv(t, 0, 0)
+	env.setPolicy(func(q *approval.Queue) { decidePendingOnce(q, approval.DecisionDeny, "やめましょう") })
+	client := mustDial(t, env)
+	dir := t.TempDir()
+	b, _ := json.Marshal(map[string]any{
+		"explanation": "ファイルを作ります",
+		"target":      "local",
+		"cwd":         dir,
+		"path":        "new.txt",
+		"content":     "hello\n",
+	})
+	events, status := runExec(t, client, "create", string(b))
+	if status != 1 || findEvent(events, "denied") == nil {
+		t.Fatalf("denied create status=%d events=%v", status, eventNames(events))
+	}
+	if _, err := os.Stat(filepath.Join(dir, "new.txt")); !os.IsNotExist(err) {
+		t.Fatalf("denied create touched the file: %v", err)
 	}
 }
