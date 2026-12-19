@@ -1,0 +1,614 @@
+package console
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode"
+
+	"github.com/nananek/purrmit/internal/approval"
+	"github.com/nananek/purrmit/internal/config"
+)
+
+type fakeController struct {
+	mu         sync.Mutex
+	pending    []approval.Entry
+	running    []approval.Entry
+	decisions  []decisionCall
+	interrupts []interruptCall
+	decideErr  error
+	intErr     error
+}
+
+type decisionCall struct {
+	id   string
+	d    approval.Decision
+	text string
+}
+
+type interruptCall struct {
+	id  string
+	sig approval.Signal
+}
+
+func (f *fakeController) Pending() []approval.Entry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]approval.Entry(nil), f.pending...)
+}
+func (f *fakeController) Running() []approval.Entry {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]approval.Entry(nil), f.running...)
+}
+func (f *fakeController) Decide(id string, d approval.Decision, text string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.decideErr != nil {
+		return f.decideErr
+	}
+	f.decisions = append(f.decisions, decisionCall{id: id, d: d, text: text})
+	for i, e := range f.pending {
+		if e.ID == id {
+			f.pending = append(f.pending[:i], f.pending[i+1:]...)
+			break
+		}
+	}
+	return nil
+}
+func (f *fakeController) Interrupt(id string, sig approval.Signal) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.intErr != nil {
+		return f.intErr
+	}
+	f.interrupts = append(f.interrupts, interruptCall{id: id, sig: sig})
+	return nil
+}
+
+func fixedNow() time.Time {
+	return time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+}
+
+func testEntry(id string) approval.Entry {
+	now := fixedNow()
+	return approval.Entry{
+		ID:          id,
+		Explanation: id + " の説明",
+		TargetName:  "local",
+		Target:      config.Target{Type: "local"},
+		Cwd:         "/tmp/work",
+		Command:     "echo " + id,
+		TimeoutSec:  300,
+		Peer: approval.PeerInfo{
+			NodeName:       "muse.example.ts.net",
+			Tags:           []string{"tag:muse-agent"},
+			IP:             "100.64.0.2",
+			KeyFingerprint: "SHA256:abcdef",
+			KeyComment:     "muse-key",
+		},
+		ReceivedAt: now,
+		ExpiresAt:  now.Add(600 * time.Second),
+	}
+}
+
+func sshEntry(id string) approval.Entry {
+	e := testEntry(id)
+	e.TargetName = "prod"
+	e.Target = config.Target{Type: "ssh", Destination: "deploy@prod.example", Port: 2222, Cwd: "/srv/app"}
+	e.Cwd = "/srv/app"
+	e.Command = "cd -- '/srv/app' && echo " + id
+	e.ReceivedAt = fixedNow()
+	e.ExpiresAt = fixedNow().Add(600 * time.Second)
+	e.StartedAt = fixedNow()
+	return e
+}
+
+func screenRow(s *Screen, y int) string { return s.Row(y) }
+
+func screenText(s *Screen) string { return s.String() }
+
+func TestSanitizeAndWidth(t *testing.T) {
+	in := "a\x1b[31mb\rc\x00d\tZ\u202eE\ufeffF\n二行目" + string([]byte{0xff})
+	out := Sanitize(in)
+	for _, r := range out {
+		if r == '\n' {
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			t.Fatalf("sanitized output still contains control %U: %q", r, out)
+		}
+	}
+	for _, want := range []string{`\x1b`, `\r`, `\x00`, `\u202e`, `\ufeff`, `\xff`, "\n", "    Z"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("sanitized output %q missing %q", out, want)
+		}
+	}
+	if strings.Contains(out, "\x1b") {
+		t.Fatal("raw ESC leaked")
+	}
+	if got := RuneWidth('漢'); got != 2 {
+		t.Fatalf("RuneWidth(漢) = %d", got)
+	}
+	if got := RuneWidth('a'); got != 1 {
+		t.Fatalf("RuneWidth(a) = %d", got)
+	}
+	if got := RuneWidth('\u0301'); got != 0 {
+		t.Fatalf("RuneWidth(combining) = %d", got)
+	}
+	if got := RuneWidth('😀'); got != 2 {
+		t.Fatalf("RuneWidth(emoji) = %d", got)
+	}
+	if got := StringWidth("a漢b"); got != 4 {
+		t.Fatalf("StringWidth = %d", got)
+	}
+	if got := TruncateToWidth("abcdef", 4); StringWidth(got) > 4 || !strings.HasSuffix(got, "…") {
+		t.Fatalf("TruncateToWidth = %q", got)
+	}
+}
+
+func maxLongCommand() string {
+	base := "echo " + strings.Repeat("あ漢", 5000)
+	suffix := "\x1b[31m" + "\u202eEND_MARKER"
+	pad := 32768 - len(base) - len(suffix)
+	if pad < 0 {
+		panic("base too long")
+	}
+	return base + "\x1b[31m" + strings.Repeat("z", pad) + "\u202eEND_MARKER"
+}
+
+func TestLayoutNumberedAndLongText(t *testing.T) {
+	rows := LayoutNumbered("ab\n"+strings.Repeat("漢", 25), 10)
+	if len(rows) < 4 {
+		t.Fatalf("rows = %d", len(rows))
+	}
+	if rows[0].LineNo != 1 || rows[0].Text != "ab" || rows[0].Continue {
+		t.Fatalf("row0 = %+v", rows[0])
+	}
+	for _, r := range rows[1:] {
+		if StringWidth(r.Text) > 10 {
+			t.Fatalf("row exceeds width: %+v", r)
+		}
+		if r.LineNo != 2 {
+			t.Fatalf("row line number = %d", r.LineNo)
+		}
+	}
+	if rows[1].Continue {
+		t.Fatalf("first row of logical line should not be a continuation: %+v", rows[1])
+	}
+	if !rows[2].Continue {
+		t.Fatalf("second wrapped row should be continuation: %+v", rows[2])
+	}
+
+	long := maxLongCommand()
+	if len(long) != 32768 {
+		t.Fatalf("long command length = %d, want 32768", len(long))
+	}
+	formatted := formatNumberedRows(long, 78)
+	if len(formatted) < 100 {
+		t.Fatalf("expected many rows, got %d", len(formatted))
+	}
+	var stripped strings.Builder
+	for _, row := range formatted {
+		if StringWidth(row) > 78 {
+			t.Fatalf("formatted row exceeds width (%d): %q", StringWidth(row), row)
+		}
+		if strings.ContainsAny(row, "\x1b\r\x00") {
+			t.Fatalf("raw control in row: %q", row)
+		}
+		if len(row) < numberedPrefixWidth {
+			t.Fatalf("short formatted row: %q", row)
+		}
+		stripped.WriteString(row[numberedPrefixWidth:])
+	}
+	if stripped.String() != Sanitize(long) {
+		t.Fatal("wrapping lost or altered text content")
+	}
+}
+
+func TestModelRenderListSelectionAndDetails(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1"), testEntry("p2")}, running: []approval.Entry{sshEntry("r1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	s := m.Render(80, 24)
+	if !strings.Contains(screenRow(s, 0), "[待ち (2)]") || !strings.Contains(screenRow(s, 0), "[実行中 (1)]") {
+		t.Fatalf("header = %q", screenRow(s, 0))
+	}
+	if s.cells[0*s.W+1].Attr&AttrReverse == 0 {
+		t.Fatal("active tab should be reverse")
+	}
+	if !strings.Contains(screenRow(s, 1), "p1") || !strings.Contains(screenRow(s, 1), "p1 の説明") {
+		t.Fatalf("list row1 = %q", screenRow(s, 1))
+	}
+	if s.cells[1*s.W+0].Attr&AttrReverse == 0 || s.cells[1*s.W+79].Attr&AttrReverse == 0 {
+		t.Fatal("selected row should be reverse across width")
+	}
+	if s.cells[2*s.W+0].Attr&AttrReverse != 0 {
+		t.Fatal("unselected row should not be reverse")
+	}
+	text := screenText(s)
+	for _, want := range []string{
+		"依頼元: muse.example.ts.net", "タグ: tag:muse-agent", "接続元 IP: 100.64.0.2",
+		"使用公開鍵: SHA256:abcdef", "muse-key", "このマシン（ゲートウェイ）", "cwd: /tmp/work",
+		"説明（エージェントが書いた未検証のテキスト）", "p1 の説明", "実行されるコマンド全文", "echo p1",
+		"1 | p1 の説明", "1 | echo p1",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("detail missing %q\n%s", want, text)
+		}
+	}
+	if !strings.Contains(screenRow(s, 7), "詳細 1-") || !strings.Contains(screenRow(s, 7), "/ ") {
+		t.Fatalf("detail header = %q", screenRow(s, 7))
+	}
+
+	m.HandleKey(Key{Kind: KeyDown})
+	s = m.Render(80, 24)
+	if m.selected[TabPending] != "p2" {
+		t.Fatalf("selected = %q, want p2", m.selected[TabPending])
+	}
+	if s.cells[2*s.W+0].Attr&AttrReverse == 0 {
+		t.Fatal("p2 row should now be selected/reverse")
+	}
+
+	m.HandleKey(Key{Kind: KeyTab})
+	s = m.Render(80, 24)
+	if m.active != TabRunning || screenRow(s, 0)[0:len("[実行中 (1)]")] == "" {
+		t.Fatalf("did not switch to running tab: %q", screenRow(s, 0))
+	}
+	// The active tab marker is now on the running tab; check the row text.
+	if !strings.Contains(screenRow(s, 1), "r1") {
+		t.Fatalf("running list = %q", screenRow(s, 1))
+	}
+	text = screenText(s)
+	for _, want := range []string{"SSH ターゲット prod", "deploy@prod.example", "port 2222", "cwd: /srv/app", "実行中", "cd -- '/srv/app' && echo r1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("running detail missing %q\n%s", want, text)
+		}
+	}
+}
+
+func TestModelScrollsLongCommandToEnd(t *testing.T) {
+	longCmd := maxLongCommand()
+	e := testEntry("long")
+	e.Command = longCmd
+	e.Explanation = strings.Repeat("説明の行\n", 30)
+	ctrl := &fakeController{pending: []approval.Entry{e}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	s := m.Render(80, 24)
+	for y := 0; y < 24; y++ {
+		if StringWidth(screenRow(s, y)) > 80 {
+			t.Fatalf("row %d exceeds width: %d", y, StringWidth(screenRow(s, y)))
+		}
+	}
+	if strings.ContainsAny(screenText(s), "\x1b\r\x00") {
+		t.Fatalf("raw control leaked into screen")
+	}
+	rows := buildDetailRows(e, false, fixedNow(), 78, 1)
+	l := layoutFor(80, 24)
+	maxOff := len(rows) - l.contentH
+	if maxOff <= 0 {
+		t.Fatalf("expected scrolling, rows=%d contentH=%d", len(rows), l.contentH)
+	}
+	header := screenRow(s, l.detailTop)
+	if !strings.Contains(header, fmt.Sprintf("/ %d 行", len(rows))) {
+		t.Fatalf("header = %q, want total %d", header, len(rows))
+	}
+	pages := maxOff/l.contentH + 5
+	for i := 0; i < pages; i++ {
+		m.HandleKey(Key{Kind: KeyPgDn})
+	}
+	s = m.Render(80, 24)
+	key := m.scrollKey(TabPending, "long")
+	if m.scroll[key] != maxOff {
+		t.Fatalf("scroll = %d, want max %d", m.scroll[key], maxOff)
+	}
+	header = screenRow(s, l.detailTop)
+	if !strings.Contains(header, fmt.Sprintf("/ %d 行", len(rows))) || !strings.Contains(header, fmt.Sprintf("詳細 %d-%d", maxOff+1, len(rows))) {
+		t.Fatalf("scrolled header = %q", header)
+	}
+	detailText := strings.Join(func() []string {
+		var out []string
+		for y := l.contentTop; y < l.statusY; y++ {
+			out = append(out, screenRow(s, y))
+		}
+		return out
+	}(), "\n")
+	if !strings.Contains(detailText, "END_MARKER") {
+		t.Fatalf("end marker not visible after scrolling:\n%s", detailText)
+	}
+	if strings.ContainsAny(screenText(s), "\x1b\r\x00") {
+		t.Fatalf("raw control leaked after scroll")
+	}
+	// PgUp goes back.
+	m.HandleKey(Key{Kind: KeyPgUp})
+	if m.scroll[key] >= maxOff {
+		t.Fatal("PgUp did not move scroll offset")
+	}
+
+	// Resize preserves selected item and clamps scroll.
+	for i := 0; i < pages; i++ {
+		m.HandleKey(Key{Kind: KeyPgDn})
+	}
+	s = m.Render(120, 30)
+	if m.selected[TabPending] != "long" {
+		t.Fatalf("selection lost on resize: %q", m.selected[TabPending])
+	}
+	for y := 0; y < 30; y++ {
+		if StringWidth(screenRow(s, y)) > 120 {
+			t.Fatalf("row %d exceeds resized width", y)
+		}
+	}
+	newRows := buildDetailRows(e, false, fixedNow(), 118, 1)
+	newL := layoutFor(120, 30)
+	newMax := len(newRows) - newL.contentH
+	if newMax < 0 {
+		newMax = 0
+	}
+	if m.scroll[key] > newMax {
+		t.Fatalf("scroll not clamped after resize: %d > %d", m.scroll[key], newMax)
+	}
+}
+
+func TestModelSmallTerminalMessage(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	for _, sz := range [][2]int{{60, 20}, {79, 24}, {80, 23}, {20, 5}} {
+		s := m.Render(sz[0], sz[1])
+		text := screenText(s)
+		if !strings.Contains(text, "小さすぎ") && sz[0] < 70 {
+			// At very small sizes the message itself is truncated, but the frame must not panic or exceed bounds.
+			if len(text) == 0 {
+				t.Fatalf("empty frame at %v", sz)
+			}
+			continue
+		}
+		if sz[0] >= 60 && !strings.Contains(text, "80x24") {
+			t.Fatalf("missing size guidance at %v:\n%s", sz, text)
+		}
+		for y := 0; y < sz[1]; y++ {
+			if StringWidth(screenRow(s, y)) > sz[0] {
+				t.Fatalf("row exceeds width at %v", sz)
+			}
+		}
+	}
+}
+
+func TestModelDecisionsInputAndConfirm(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1"), testEntry("p2")}, running: []approval.Entry{sshEntry("r1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+
+	// y allows selected pending.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if len(ctrl.decisions) != 1 || ctrl.decisions[0] != (decisionCall{id: "p1", d: approval.DecisionAllow}) {
+		t.Fatalf("decisions = %+v", ctrl.decisions)
+	}
+	if m.status != "認可しました" {
+		t.Fatalf("status = %q", m.status)
+	}
+	m.Refresh()
+	if m.selected[TabPending] != "p2" {
+		t.Fatalf("selected after allow = %q", m.selected[TabPending])
+	}
+
+	// n denies selected pending.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'n'})
+	if len(ctrl.decisions) != 2 || ctrl.decisions[1] != (decisionCall{id: "p2", d: approval.DecisionDeny}) {
+		t.Fatalf("decisions = %+v", ctrl.decisions)
+	}
+	ctrl.pending = append(ctrl.pending, testEntry("p3"), testEntry("p4"))
+	m.Refresh()
+
+	// r enters reason input, supports backspace, Enter denies with text.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
+	if m.mode != modeInputReason {
+		t.Fatalf("mode = %v", m.mode)
+	}
+	for _, r := range "りゆう" {
+		m.HandleKey(Key{Kind: KeyRune, Rune: r})
+	}
+	m.HandleKey(Key{Kind: KeyBackspace})
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'い'})
+	s := m.Render(80, 24)
+	if !strings.Contains(screenRow(s, 22), "拒否理由: りゆい") {
+		t.Fatalf("input line = %q", screenRow(s, 22))
+	}
+	m.HandleKey(Key{Kind: KeyEnter})
+	if len(ctrl.decisions) != 3 || ctrl.decisions[2] != (decisionCall{id: "p3", d: approval.DecisionDeny, text: "りゆい"}) {
+		t.Fatalf("decisions = %+v", ctrl.decisions)
+	}
+	if m.mode != modeNormal {
+		t.Fatalf("mode after enter = %v", m.mode)
+	}
+
+	// q requires non-blank text, then asks a question.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'q'})
+	m.HandleKey(Key{Kind: KeyEnter})
+	if len(ctrl.decisions) != 3 {
+		t.Fatal("blank question must not be sent")
+	}
+	s = m.Render(80, 24)
+	if !strings.Contains(screenRow(s, 23), "質問文を入力してください") {
+		t.Fatalf("blank question status not shown: %q", screenRow(s, 23))
+	}
+	for _, r := range "なぜ？" {
+		m.HandleKey(Key{Kind: KeyRune, Rune: r})
+	}
+	m.HandleKey(Key{Kind: KeyEnter})
+	if len(ctrl.decisions) != 4 || ctrl.decisions[3] != (decisionCall{id: "p4", d: approval.DecisionQuestion, text: "なぜ？"}) {
+		t.Fatalf("decisions = %+v", ctrl.decisions)
+	}
+
+	// Esc cancels input without deciding.
+	ctrl.pending = append(ctrl.pending, testEntry("p5"))
+	m.Refresh()
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'x'})
+	m.HandleKey(Key{Kind: KeyEsc})
+	if m.mode != modeNormal || len(ctrl.decisions) != 4 {
+		t.Fatalf("esc input: mode=%v decisions=%d", m.mode, len(ctrl.decisions))
+	}
+
+	// K on running requires confirmation and only then sends SIGKILL.
+	m.HandleKey(Key{Kind: KeyTab})
+	if m.active != TabRunning {
+		t.Fatal("not on running tab")
+	}
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'K'})
+	if m.mode != modeConfirmKill || len(ctrl.interrupts) != 0 {
+		t.Fatal("K must show confirmation first")
+	}
+	s = m.Render(80, 24)
+	text := screenText(s)
+	if !strings.Contains(text, "SIGKILL の確認") || !strings.Contains(text, "壊れる") {
+		t.Fatalf("kill confirmation not shown:\n%s", text)
+	}
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'n'})
+	if m.mode != modeNormal || len(ctrl.interrupts) != 0 {
+		t.Fatal("n must cancel kill confirmation")
+	}
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'K'})
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if len(ctrl.interrupts) != 1 || ctrl.interrupts[0] != (interruptCall{id: "r1", sig: approval.SignalKILL}) {
+		t.Fatalf("interrupts = %+v", ctrl.interrupts)
+	}
+
+	// Ctrl+C on running sends SIGINT.
+	m.HandleKey(Key{Kind: KeyCtrlC})
+	if len(ctrl.interrupts) != 2 || ctrl.interrupts[1] != (interruptCall{id: "r1", sig: approval.SignalINT}) {
+		t.Fatalf("interrupts = %+v", ctrl.interrupts)
+	}
+
+	// Ctrl+C on pending tab does not interrupt.
+	m.HandleKey(Key{Kind: KeyTab})
+	before := len(ctrl.interrupts)
+	m.HandleKey(Key{Kind: KeyCtrlC})
+	if len(ctrl.interrupts) != before {
+		t.Fatal("Ctrl+C on pending tab must not interrupt")
+	}
+
+	// Esc with work shows exit confirmation; n cancels; y quits.
+	m.HandleKey(Key{Kind: KeyEsc})
+	if m.Quit() || m.mode != modeConfirmExit {
+		t.Fatalf("quit=%v mode=%v", m.Quit(), m.mode)
+	}
+	s = m.Render(80, 24)
+	if !strings.Contains(screenText(s), "終了の確認") {
+		t.Fatal("exit confirmation not shown")
+	}
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'n'})
+	if m.Quit() || m.mode != modeNormal {
+		t.Fatal("n must cancel exit")
+	}
+	m.HandleKey(Key{Kind: KeyEsc})
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if !m.Quit() {
+		t.Fatal("y on exit confirmation should quit")
+	}
+
+	// Empty state: Esc quits immediately.
+	empty := NewModel(&fakeController{}, fixedNow)
+	empty.Refresh()
+	empty.HandleKey(Key{Kind: KeyEsc})
+	if !empty.Quit() {
+		t.Fatal("Esc with no work should quit immediately")
+	}
+}
+
+func TestModelHelpOverlayAndErrors(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	m.HandleKey(Key{Kind: KeyRune, Rune: '?'})
+	if m.mode != modeHelp {
+		t.Fatalf("mode = %v", m.mode)
+	}
+	s := m.Render(80, 24)
+	text := screenText(s)
+	for _, want := range []string{"purrmit キー操作", "PgUp/PgDn", "SIGKILL", "このキー操作の説明"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("help missing %q:\n%s", want, text)
+		}
+	}
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if m.mode != modeNormal || len(ctrl.decisions) != 0 {
+		t.Fatal("any key should close help without deciding")
+	}
+
+	ctrl.decideErr = errors.New("queue error")
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if !strings.Contains(m.status, "認可できませんでした") {
+		t.Fatalf("status = %q", m.status)
+	}
+	ctrl.decideErr = nil
+	ctrl.intErr = errors.New("not running")
+	ctrl.running = append(ctrl.running, sshEntry("r1"))
+	m.HandleKey(Key{Kind: KeyTab})
+	m.HandleKey(Key{Kind: KeyCtrlC})
+	if !strings.Contains(m.status, "SIGINT を送れませんでした") {
+		t.Fatalf("status = %q", m.status)
+	}
+
+	if StringWidth(compactHelpText()) > 78 {
+		t.Fatalf("compact help too wide for 80 columns: %d (%q)", StringWidth(compactHelpText()), compactHelpText())
+	}
+}
+
+func TestKeyParser(t *testing.T) {
+	var p KeyParser
+	keys := p.Feed([]byte("\x1b[A\x1b[B\x1b[5~\x1b[6~\t\x03"))
+	want := []KeyKind{KeyUp, KeyDown, KeyPgUp, KeyPgDn, KeyTab, KeyCtrlC}
+	if len(keys) != len(want) {
+		t.Fatalf("keys = %+v", keys)
+	}
+	for i := range want {
+		if keys[i].Kind != want[i] {
+			t.Fatalf("key %d = %+v, want %v", i, keys[i], want[i])
+		}
+	}
+	// UTF-8 rune split across chunks.
+	if got := p.Feed([]byte{0xe3}); len(got) != 0 {
+		t.Fatalf("incomplete rune should wait: %+v", got)
+	}
+	if got := p.Feed([]byte{0x81, 0x82}); len(got) != 1 || got[0].Kind != KeyRune || got[0].Rune != 'あ' {
+		t.Fatalf("split rune = %+v", got)
+	}
+	// Lone ESC waits, then FlushEsc emits Esc.
+	if got := p.Feed([]byte{0x1b}); len(got) != 0 || !p.PendingEsc() {
+		t.Fatalf("lone ESC should wait: %+v", got)
+	}
+	if got := p.FlushEsc(); len(got) != 1 || got[0].Kind != KeyEsc {
+		t.Fatalf("FlushEsc = %+v", got)
+	}
+	// ESC followed by printable emits Esc then rune.
+	got := p.Feed([]byte("\x1bx"))
+	if len(got) != 2 || got[0].Kind != KeyEsc || got[1].Kind != KeyRune || got[1].Rune != 'x' {
+		t.Fatalf("ESC+x = %+v", got)
+	}
+	// SS3 arrows.
+	got = p.Feed([]byte("\x1bOA\x1bOB"))
+	if len(got) != 2 || got[0].Kind != KeyUp || got[1].Kind != KeyDown {
+		t.Fatalf("SS3 arrows = %+v", got)
+	}
+}
+
+func TestLeaveTerminalRestores(t *testing.T) {
+	var buf bytes.Buffer
+	restored := false
+	leaveTerminal(&buf, func() { restored = true })
+	if !restored {
+		t.Fatal("terminal restore callback was not called")
+	}
+	if buf.String() != leaveScreenSeq {
+		t.Fatalf("cleanup sequence = %q", buf.String())
+	}
+	if !strings.Contains(buf.String(), "\x1b[?1049l") || !strings.Contains(buf.String(), "\x1b[?25h") {
+		t.Fatalf("cleanup sequence missing alternate screen/cursor restore: %q", buf.String())
+	}
+}
