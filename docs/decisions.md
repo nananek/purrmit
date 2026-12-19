@@ -16,13 +16,13 @@
 - **採用**: Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリ。tsnet による Tailscale ノード、SSH サーバー、承認キュー、ローカル TUI、Unix socket、プロセス実行を 1 バイナリで扱える。既存の quagent / quampscale と同じ言語・ビルド規約にそろえる。
 - **却下**: Rust。単一バイナリとメモリ安全性は得られるが、この規模ではビルド環境と依存管理の手間が増える。
 - **却下**: C / C++、動的言語。SSH と JSON の扱いが重くなる、または実行環境の準備が増える。
-- **採用**: コンテナ化せず、systemd user unit でゲートウェイ上に常駐する。ローカル端末の TUI、`$XDG_RUNTIME_DIR` の Unix socket、`~/.ssh/config` と ssh-agent、YubiKey を扱うエージェントの利用が必要で、コンテナ化しても隔離上の利点がない。認可後のコマンドは最終的にユーザー権限で本番サーバーへ届く。
+- **採用**: コンテナ化せず、systemd user unit でゲートウェイ上に常駐する。ローカル端末の TUI、`$XDG_RUNTIME_DIR` の Unix socket、`~/.ssh/config` と ssh-agent、手元のデバイスを扱うエージェントの利用が必要で、コンテナ化しても隔離上の利点がない。認可後のコマンドは最終的にユーザー権限で本番サーバーへ届く。
 - **却下**: distroless コンテナ。端末と ssh-agent・ssh config の受け渡しが複雑になるだけで、守るべき境界が増えない。バイナリは静的リンクで配布する。
 
 ## 対応 OS
 
 - **採用**: v1 は Linux のみを対象にする。Go で書くので、OS 固有の部分を小さなインターフェースの裏に置けば、macOS や Windows へ対応を広げやすい。v1 では Linux 以外をビルド・テストしない。
-- OS 固有の処理は `_linux.go` にまとめる。対象は、プロセスグループとシグナルによる終了、Unix socket のパスと権限、ファイル権限（0600/0400）の確認、systemd user unit、YubiKey を扱う ssh-agent / gpg-agent / pcscd との接続。
+- OS 固有の処理は `_linux.go` にまとめる。対象は、プロセスグループとシグナルによる終了、Unix socket のパスと権限、ファイル権限（0600/0400）の確認、systemd user unit、ssh-agent / gpg-agent / pcscd など手元のデバイスを扱うエージェントとの接続。
 - **却下**: 最初からマルチ OS に対応する。OS ごとのテストと、シグナル・ソケット・サービス管理・デバイス連携の実装が増え、v1 が遅れる。
 
 ## Tailscale 接続（tsnet 内蔵）
@@ -49,12 +49,12 @@
 ## 実行方式
 
 - **採用**: ゲートウェイ上で `local`（`/bin/sh -c`）または設定済み SSH ターゲットへシステムの `ssh` コマンドで実行する。SSH ターゲットの実行にはユーザーの `~/.ssh/config`、ssh-agent、known_hosts をそのまま使い、`-T` と `-o BatchMode=yes` などで非対話にする。ターゲットは設定済みの名前だけを許可し、cwd は絶対パスのみとする。
-- **採用**: `local` はゲートウェイ上でユーザー権限で実行し、YubiKey などローカルに接続したデバイスや、ローカルの ssh-agent、gpg-agent、ファイルを使えるようにする。認可画面には「このマシン（ゲートウェイ）」と明示する。
-- **採用**: `local` で実行するコマンドは、purrmit を起動したシェルの環境変数をそのまま引き継ぐ。`SSH_AUTH_SOCK`、`GNUPGHOME`、`XDG_RUNTIME_DIR`、D-Bus をそのまま引き継ぐので、YubiKey の PIN Entry はデスクトップの pinentry に表示される。systemd user unit から起動する場合は `systemctl --user import-environment` などで対話シェルの環境を取り込む。
+- **採用**: `local` はゲートウェイ上でユーザー権限で実行し、手元に接続したデバイスや、ローカルの ssh-agent、gpg-agent、ファイルを使えるようにする。認可画面には「このマシン（ゲートウェイ）」と明示する。
+- **採用**: `local` で実行するコマンドは、purrmit を起動したシェルの環境変数を引き継ぐ。`SSH_AUTH_SOCK`、`GNUPGHOME`、`XDG_RUNTIME_DIR`、D-Bus がそのまま見えるので、pinentry のダイアログはデスクトップに表示される。systemd user unit から起動する場合は `systemctl --user import-environment` などで対話シェルの環境を取り込む。
 - **採用**: cwd が指定された SSH 実行では `cd -- <単一引用符でエスケープした cwd> && <command>` をリモートコマンドとして組み立て、認可画面にその全文を出力する。認可した文字列と実行される文字列を一致させるため。
 - **却下**: Go の SSH クライアントで `~/.ssh/config` を再実装する。ProxyJump、Include、証明書、エージェントなどの互換性を保つのが重い。システムの `ssh` に任せる。
-- **却下**: サンドボックス（bwrap など）の強制。本番サーバーでも実行ユーザーの権限で動かす要件があり、`local` では YubiKey などのローカルデバイスも使う。隔離ではなく認可を境界にする。必要なら将来ターゲットごとの任意設定として追加する。
-- **却下**: YubiKey をリモートへ転送する（agent 転送）。SSH ターゲットの認証に YubiKey を使う場合も、ゲートウェイ側の ssh-agent で使うだけにする。
+- **却下**: サンドボックス（bwrap など）の強制。本番サーバーでも実行ユーザーの権限で動かす要件があり、`local` では手元のデバイスも使う。隔離ではなく認可を境界にする。必要なら将来ターゲットごとの任意設定として追加する。
+- **却下**: 手元の ssh-agent やデバイスをリモートへ転送する（agent 転送）。SSH ターゲットの認証に使う場合も、ゲートウェイ側で使うだけにする。
 - **却下（v1 では）**: tailnet 経由の SSH ターゲット。v1 の SSH 実行はホストの通常のネットワークを使う。tailnet 経由でしか届かないホストは、将来 `tsnet.Dial` を使う executor で対応する。
 
 ## 認可 UI
@@ -85,4 +85,4 @@
 - TUI のテスト: 画面レイアウトのスナップショット、選択状態の反転表示、長い説明とコマンドの折り返しとスクロール、狭い端末での案内、終了時の端末復元。
 - 結合テスト: ループバックの一時ポートで in-process の SSH クライアントを使い、公開鍵認証、シェル・PTY の拒否、1 接続 1 リクエスト、認可後のストリーム、実行中の中断、拒否・質問時に実行されないこと、`question` イベントを確かめる。リスナーとピア検証はインターフェースで差し替える。
 - executor の SSH テストは偽の `ssh` 実行ファイルで引数と終了コードを確かめ、本番ホストには接続しない。local のタイムアウト、SIGINT による中断、環境変数の引き継ぎは実プロセスで確かめる。
-- 手動確認: 実機の tailnet でタグ付き auth key による参加、WhoIs のタグ照合、systemd user unit、通知コマンド、実際の SSH ターゲットでの `local` / `ssh` 実行。実行中の `sleep` などへ Ctrl+C で SIGINT を送る確認と、TUI の見やすさも確認する。YubiKey を使うローカルコマンドと、YubiKey の SSH 鍵で認証する `ssh` の確認も行う。
+- 手動確認: 実機の tailnet でタグ付き auth key による参加、WhoIs のタグ照合、systemd user unit、通知コマンド、実際の SSH ターゲットでの `local` / `ssh` 実行。実行中の `sleep` などへ Ctrl+C で SIGINT を送る確認と、TUI の見やすさも確認する。手元のデバイスや gpg-agent を使うローカルコマンドと、ssh-agent の鍵で認証する `ssh` の確認も行う。
