@@ -277,7 +277,7 @@ SSH ターゲットへの接続には、システムの `ssh` を使います。
 - `interrupt`: 中断要求の時刻、ID、シグナル（SIGINT または SIGKILL）、送信結果
 - `execution`: 開始時刻、終了時刻、終了コード、実行時間切れの有無、起動に失敗した場合のエラー
 
-コマンドには秘密情報が含まれる場合があるため、ログは 0600 のローカルファイルだけに置き、通知や journal には出しません。出力本文は記録しません。ローテーションは 10 MiB で 5 世代を予定します。
+コマンドには秘密情報が含まれる場合があるため、ログは 0600 のローカルファイルだけに置き、通知や journal には出しません。出力本文は記録しません。ローテーションは 10 MiB で 5 世代まで行います。
 
 ## 将来の拡張
 
@@ -303,7 +303,7 @@ OS 固有の処理をインターフェースで分離しておき、macOS や W
 
 ## 実装計画
 
-Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリとして実装します。モジュールパスは `github.com/nananek/purrmit` を予定します。
+Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリとして実装しています。モジュールパスは `github.com/nananek/purrmit` です。
 
 ### 依存
 
@@ -314,7 +314,7 @@ Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリとして実装し�
 
 バージョンは `go.mod` と `go.sum` で固定します。tsnet は依存パッケージが多く、バイナリサイズも増えます。それでも、ホストの tailscaled や外部バイナリ、VM を用意せずに単一バイナリで完結することを優先します。TUI フレームワークと YAML パーサーは入れません。
 
-### パッケージ構成（予定）
+### パッケージ構成
 
 ```text
 cmd/purrmit/          CLI の起動とフラグ（--conf、将来の --headless）
@@ -330,7 +330,7 @@ internal/audit/       監査ログの追記
 
 OS 固有の処理は `internal/executor` や `internal/console` などの中の小さなインターフェースに置き、Linux 実装を `_linux.go` に書きます。
 
-### 最初に書くファイルとテスト
+### 最初に書いたファイルとテスト
 
 1. `go.mod` と `internal/protocol` — リクエスト検証（未知フィールド、説明の空、NUL、各上限）とイベントのエンコード・デコードを表駆動テストで固定します。リクエストと応答の仕様は [cloud-agent.md](cloud-agent.md) に合わせます。
 2. `internal/config` — 厳密な JSON 読み込み、`--conf` と XDG の既定パスの解決、`tailscale` 設定、`auth_key_file` が無いとき・権限が不正なときの起動拒否、未知のターゲットの拒否をテストします。
@@ -342,7 +342,7 @@ OS 固有の処理は `internal/executor` や `internal/console` などの中の
 
 手動確認は、`local` ターゲットで `echo` の認可・拒否・質問・時間切れ・切断を確認します。次に、実際の tailnet で `ephemeral` と `Reusable` を有効にしたタグ付き auth key による参加、WhoIs のタグ照合、Muse からの SSH 依頼を確認します。終了後に ephemeral ノードが tailnet から外れ、一時状態ディレクトリが残らないことも確認します。実行中の `sleep` などへ Ctrl+C で SIGINT を送り、`local` ではプロセスグループが終了し、`ssh` では接続が切れることを確認します。SIGINT を無視するコマンドには、確認のうえ `K` で SIGKILL を送って強制終了できることも確認します。最後に、手元のデバイスや gpg-agent を使うローカルコマンド（例: `gpg --card-status`）や、ssh-agent の鍵で認証する `ssh` を認可して動くこと、起動シェルの環境を引き継いでデスクトップの pinentry が表示されること、端末での PIN 入力が必要な設定では動かないことを確認します。TUI の見やすさと通知コマンドは結合テストの対象外とし、手動で確認します。`--conf` で設定ファイルを差し替えた起動と、`purrmit` を終了したときに端末が元に戻ることも確認します。
 
-### ビルドと配布（予定）
+### ビルドと配布
 
 ```sh
 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o bin/purrmit ./cmd/purrmit

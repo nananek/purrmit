@@ -1,0 +1,328 @@
+package console
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+	"unicode/utf8"
+
+	"golang.org/x/term"
+)
+
+type KeyParser struct {
+	buf []byte
+}
+
+func (p *KeyParser) Feed(chunk []byte) []Key {
+	p.buf = append(p.buf, chunk...)
+	return p.parse(false)
+}
+
+func (p *KeyParser) FlushEsc() []Key {
+	return p.parse(true)
+}
+
+func (p *KeyParser) PendingEsc() bool {
+	return len(p.buf) > 0 && p.buf[0] == 0x1b
+}
+
+func (p *KeyParser) parse(flush bool) []Key {
+	var keys []Key
+parseLoop:
+	for len(p.buf) > 0 {
+		b := p.buf[0]
+		if b == 0x1b {
+			if len(p.buf) == 1 {
+				if !flush {
+					break parseLoop
+				}
+				keys = append(keys, Key{Kind: KeyEsc})
+				p.buf = p.buf[1:]
+				continue
+			}
+			if p.buf[1] == '[' {
+				final := -1
+				for i := 2; i < len(p.buf); i++ {
+					if p.buf[i] >= 0x40 && p.buf[i] <= 0x7e {
+						final = i
+						break
+					}
+				}
+				if final < 0 {
+					if flush || len(p.buf) > 32 {
+						keys = append(keys, Key{Kind: KeyEsc})
+						p.buf = p.buf[1:]
+						continue
+					}
+					break parseLoop
+				}
+				seq := string(p.buf[2 : final+1])
+				p.buf = p.buf[final+1:]
+				keys = append(keys, mapCSI(seq))
+				continue
+			}
+			if p.buf[1] == 'O' {
+				if len(p.buf) < 3 {
+					if !flush {
+						break parseLoop
+					}
+					keys = append(keys, Key{Kind: KeyEsc})
+					p.buf = p.buf[1:]
+					continue
+				}
+				final := p.buf[2]
+				p.buf = p.buf[3:]
+				keys = append(keys, mapCSI(string(final)))
+				continue
+			}
+			keys = append(keys, Key{Kind: KeyEsc})
+			p.buf = p.buf[1:]
+			continue
+		}
+		switch b {
+		case '\t':
+			keys = append(keys, Key{Kind: KeyTab})
+			p.buf = p.buf[1:]
+		case '\r', '\n':
+			keys = append(keys, Key{Kind: KeyEnter})
+			p.buf = p.buf[1:]
+		case 0x7f, 0x08:
+			keys = append(keys, Key{Kind: KeyBackspace})
+			p.buf = p.buf[1:]
+		case 0x03:
+			keys = append(keys, Key{Kind: KeyCtrlC})
+			p.buf = p.buf[1:]
+		default:
+			if b < 0x20 {
+				keys = append(keys, Key{Kind: KeyOther})
+				p.buf = p.buf[1:]
+				continue
+			}
+			if b < 0x80 {
+				keys = append(keys, Key{Kind: KeyRune, Rune: rune(b)})
+				p.buf = p.buf[1:]
+				continue
+			}
+			if !utf8.FullRune(p.buf) {
+				if !flush {
+					break parseLoop
+				}
+				keys = append(keys, Key{Kind: KeyOther})
+				p.buf = p.buf[1:]
+				continue
+			}
+			r, size := utf8.DecodeRune(p.buf)
+			if r == utf8.RuneError && size == 1 {
+				keys = append(keys, Key{Kind: KeyOther})
+				p.buf = p.buf[1:]
+				continue
+			}
+			keys = append(keys, Key{Kind: KeyRune, Rune: r})
+			p.buf = p.buf[size:]
+		}
+		continue
+	}
+	if len(p.buf) == 0 {
+		p.buf = nil
+	}
+	return keys
+}
+
+func mapCSI(seq string) Key {
+	if seq == "" {
+		return Key{Kind: KeyOther}
+	}
+	switch seq[len(seq)-1] {
+	case 'A':
+		return Key{Kind: KeyUp}
+	case 'B':
+		return Key{Kind: KeyDown}
+	case '5':
+		return Key{Kind: KeyPgUp}
+	case '6':
+		return Key{Kind: KeyPgDn}
+	case '~':
+		body := seq[:len(seq)-1]
+		switch body {
+		case "5", "05":
+			return Key{Kind: KeyPgUp}
+		case "6", "06":
+			return Key{Kind: KeyPgDn}
+		}
+		return Key{Kind: KeyOther}
+	}
+	return Key{Kind: KeyOther}
+}
+
+const (
+	enterScreenSeq = "\x1b[?1049h\x1b[?25l\x1b[2J"
+	leaveScreenSeq = "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[2J\x1b[H"
+)
+
+// leaveTerminal restores the screen and terminal mode unconditionally.
+func leaveTerminal(out io.Writer, restore func()) {
+	_, _ = io.WriteString(out, leaveScreenSeq)
+	restore()
+}
+
+// Run runs the full-screen approval console until quit or ctx cancellation.
+func Run(ctx context.Context, ctrl Controller) error {
+	inFd := int(os.Stdin.Fd())
+	outFd := int(os.Stdout.Fd())
+	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
+		return errors.New("purrmit は端末で実行してください")
+	}
+	oldState, err := term.MakeRaw(inFd)
+	if err != nil {
+		return err
+	}
+	out := os.Stdout
+	_, _ = out.WriteString(enterScreenSeq)
+
+	restored := false
+	restore := func() {
+		if restored {
+			return
+		}
+		restored = true
+		leaveTerminal(out, func() {
+			_ = term.Restore(inFd, oldState)
+		})
+	}
+	defer restore()
+
+	winCh := make(chan os.Signal, 1)
+	signal.Notify(winCh, syscall.SIGWINCH)
+	defer signal.Stop(winCh)
+
+	size := func() (int, int) {
+		w, h, err := term.GetSize(outFd)
+		if err != nil || w <= 0 || h <= 0 {
+			return 80, 24
+		}
+		return w, h
+	}
+	w, h := size()
+	model := NewModel(ctrl, time.Now)
+	parser := &KeyParser{}
+	bytesCh := make(chan []byte, 8)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := os.Stdin.Read(buf)
+			if n > 0 {
+				chunk := make([]byte, n)
+				copy(chunk, buf[:n])
+				select {
+				case bytesCh <- chunk:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				close(bytesCh)
+				return
+			}
+		}
+	}()
+
+	escCh := make(chan struct{}, 1)
+	var escTimer *time.Timer
+	scheduleEsc := func() {
+		if escTimer == nil {
+			escTimer = time.AfterFunc(30*time.Millisecond, func() {
+				select {
+				case escCh <- struct{}{}:
+				default:
+				}
+			})
+		} else {
+			escTimer.Reset(30 * time.Millisecond)
+		}
+	}
+	stopEsc := func() {
+		if escTimer != nil {
+			escTimer.Stop()
+		}
+	}
+	defer stopEsc()
+
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	lastFrame := ""
+	draw := func() error {
+		model.Refresh()
+		screen := model.Render(w, h)
+		frame := screen.ANSI()
+		if frame == lastFrame {
+			return nil
+		}
+		lastFrame = frame
+		_, err := out.WriteString(frame)
+		return err
+	}
+
+	if err := draw(); err != nil {
+		return err
+	}
+
+	handleKeys := func(keys []Key) error {
+		for _, k := range keys {
+			model.HandleKey(k)
+			if model.Quit() {
+				return nil
+			}
+		}
+		return nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-winCh:
+			w, h = size()
+			lastFrame = ""
+		case chunk, ok := <-bytesCh:
+			if !ok {
+				return nil
+			}
+			keys := parser.Feed(chunk)
+			if parser.PendingEsc() {
+				scheduleEsc()
+			} else {
+				stopEsc()
+			}
+			if err := handleKeys(keys); err != nil {
+				return err
+			}
+			if model.Quit() {
+				return nil
+			}
+			if err := draw(); err != nil {
+				return err
+			}
+		case <-escCh:
+			stopEsc()
+			keys := parser.FlushEsc()
+			if err := handleKeys(keys); err != nil {
+				return err
+			}
+			if model.Quit() {
+				return nil
+			}
+			if err := draw(); err != nil {
+				return err
+			}
+		case <-ticker.C:
+			if err := draw(); err != nil {
+				return err
+			}
+		}
+	}
+}

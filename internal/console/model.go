@@ -1,0 +1,914 @@
+package console
+
+import (
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/nananek/purrmit/internal/approval"
+)
+
+type Controller interface {
+	Pending() []approval.Entry
+	Running() []approval.Entry
+	Decide(id string, decision approval.Decision, text string) error
+	Interrupt(id string, sig approval.Signal) error
+}
+
+type Tab int
+
+const (
+	TabPending Tab = iota
+	TabRunning
+)
+
+type KeyKind int
+
+const (
+	KeyOther KeyKind = iota
+	KeyRune
+	KeyTab
+	KeyUp
+	KeyDown
+	KeyPgUp
+	KeyPgDn
+	KeyEsc
+	KeyEnter
+	KeyBackspace
+	KeyCtrlC
+)
+
+type Key struct {
+	Kind KeyKind
+	Rune rune
+}
+
+type mode int
+
+const (
+	modeNormal mode = iota
+	modeInputReason
+	modeInputQuestion
+	modeConfirmKill
+	modeConfirmExit
+	modeHelp
+)
+
+type Model struct {
+	ctrl      Controller
+	now       func() time.Time
+	pending   []approval.Entry
+	running   []approval.Entry
+	active    Tab
+	selected  map[Tab]string
+	scroll    map[string]int
+	mode      mode
+	input     []rune
+	inputID   string
+	status    string
+	confirmID string
+	quit      bool
+	width     int
+	height    int
+}
+
+func NewModel(ctrl Controller, now func() time.Time) *Model {
+	if now == nil {
+		now = time.Now
+	}
+	return &Model{
+		ctrl:     ctrl,
+		now:      now,
+		selected: map[Tab]string{TabPending: "", TabRunning: ""},
+		scroll:   make(map[string]int),
+		width:    80,
+		height:   24,
+	}
+}
+
+func (m *Model) Quit() bool { return m.quit }
+
+func (m *Model) Refresh() {
+	m.pending = m.ctrl.Pending()
+	m.running = m.ctrl.Running()
+	m.normalizeSelection()
+}
+
+func (m *Model) entriesFor(tab Tab) []approval.Entry {
+	if tab == TabPending {
+		return m.pending
+	}
+	return m.running
+}
+
+func (m *Model) normalizeSelection() {
+	for _, tab := range []Tab{TabPending, TabRunning} {
+		list := m.entriesFor(tab)
+		if len(list) == 0 {
+			m.selected[tab] = ""
+			continue
+		}
+		id := m.selected[tab]
+		found := false
+		for _, e := range list {
+			if e.ID == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			m.selected[tab] = list[0].ID
+		}
+	}
+}
+
+func (m *Model) selectedIndex(tab Tab) int {
+	list := m.entriesFor(tab)
+	id := m.selected[tab]
+	for i, e := range list {
+		if e.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Model) selectedEntry() (approval.Entry, bool) {
+	list := m.entriesFor(m.active)
+	idx := m.selectedIndex(m.active)
+	if idx < 0 || idx >= len(list) {
+		return approval.Entry{}, false
+	}
+	return list[idx], true
+}
+
+func (m *Model) scrollKey(tab Tab, id string) string {
+	return fmt.Sprintf("%d:%s", tab, id)
+}
+
+func (m *Model) HandleKey(k Key) {
+	if m.quit {
+		return
+	}
+	// Capture the item currently displayed before refreshing: a key must never
+	// be applied to a different item that became selected in the meantime.
+	displayedTab := m.active
+	displayedID := m.selected[displayedTab]
+	m.Refresh()
+	switch m.mode {
+	case modeInputReason, modeInputQuestion:
+		m.handleInputKey(k)
+		return
+	case modeConfirmKill:
+		m.handleConfirmKill(k)
+		return
+	case modeConfirmExit:
+		m.handleConfirmExit(k)
+		return
+	case modeHelp:
+		m.mode = modeNormal
+		m.status = ""
+		return
+	}
+
+	switch k.Kind {
+	case KeyTab:
+		if m.active == TabPending {
+			m.active = TabRunning
+		} else {
+			m.active = TabPending
+		}
+		m.status = ""
+	case KeyUp:
+		idx := m.selectedIndex(m.active)
+		if idx > 0 {
+			m.selected[m.active] = m.entriesFor(m.active)[idx-1].ID
+		}
+		m.status = ""
+	case KeyDown:
+		idx := m.selectedIndex(m.active)
+		list := m.entriesFor(m.active)
+		if idx >= 0 && idx+1 < len(list) {
+			m.selected[m.active] = list[idx+1].ID
+		}
+		m.status = ""
+	case KeyPgUp:
+		m.scrollSelected(-m.pageHeight())
+	case KeyPgDn:
+		m.scrollSelected(m.pageHeight())
+	case KeyCtrlC:
+		if displayedTab != TabRunning {
+			m.status = "実行中のコマンドを選択してください"
+			return
+		}
+		e, ok := m.findRunning(displayedID)
+		if !ok {
+			m.status = "実行中のコマンドは終了しました"
+			return
+		}
+		if err := m.ctrl.Interrupt(e.ID, approval.SignalINT); err != nil {
+			m.status = "SIGINT を送れませんでした: " + err.Error()
+		} else {
+			m.status = "SIGINT を送りました"
+		}
+		m.Refresh()
+	case KeyEsc:
+		if len(m.pending) > 0 || len(m.running) > 0 {
+			m.mode = modeConfirmExit
+			m.status = "終了しますか？"
+		} else {
+			m.quit = true
+		}
+	case KeyRune:
+		m.handleNormalRune(displayedTab, displayedID, k.Rune)
+	}
+}
+
+func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
+	switch r {
+	case 'y':
+		e, ok := m.requirePending(tab, id)
+		if !ok {
+			return
+		}
+		if err := m.ctrl.Decide(e.ID, approval.DecisionAllow, ""); err != nil {
+			m.status = "認可できませんでした: " + err.Error()
+		} else {
+			m.status = "認可しました"
+		}
+		m.Refresh()
+	case 'n':
+		e, ok := m.requirePending(tab, id)
+		if !ok {
+			return
+		}
+		if err := m.ctrl.Decide(e.ID, approval.DecisionDeny, ""); err != nil {
+			m.status = "拒否できませんでした: " + err.Error()
+		} else {
+			m.status = "拒否しました"
+		}
+		m.Refresh()
+	case 'r':
+		e, ok := m.requirePending(tab, id)
+		if !ok {
+			return
+		}
+		m.mode = modeInputReason
+		m.input = nil
+		m.inputID = e.ID
+		m.status = ""
+	case 'q':
+		e, ok := m.requirePending(tab, id)
+		if !ok {
+			return
+		}
+		m.mode = modeInputQuestion
+		m.input = nil
+		m.inputID = e.ID
+		m.status = ""
+	case 'K':
+		if tab != TabRunning {
+			m.status = "実行中のコマンドを選択してください"
+			return
+		}
+		e, ok := m.findRunning(id)
+		if !ok {
+			m.status = "実行中のコマンドは終了しました"
+			return
+		}
+		m.mode = modeConfirmKill
+		m.confirmID = e.ID
+		m.status = ""
+	case '?':
+		m.mode = modeHelp
+		m.status = ""
+	}
+}
+
+func (m *Model) findPending(id string) (approval.Entry, bool) {
+	if id == "" {
+		return approval.Entry{}, false
+	}
+	for _, e := range m.pending {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return approval.Entry{}, false
+}
+
+func (m *Model) findRunning(id string) (approval.Entry, bool) {
+	if id == "" {
+		return approval.Entry{}, false
+	}
+	for _, e := range m.running {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return approval.Entry{}, false
+}
+
+func (m *Model) requirePending(tab Tab, id string) (approval.Entry, bool) {
+	if tab != TabPending || m.active != TabPending {
+		m.status = "待ちリクエストを選択してください"
+		return approval.Entry{}, false
+	}
+	if id == "" {
+		m.status = "待ちリクエストがありません"
+		return approval.Entry{}, false
+	}
+	e, ok := m.findPending(id)
+	if !ok {
+		m.status = "選択中のリクエストは終了しました"
+		return approval.Entry{}, false
+	}
+	return e, true
+}
+
+func (m *Model) handleInputKey(k Key) {
+	switch k.Kind {
+	case KeyEsc, KeyCtrlC:
+		m.mode = modeNormal
+		m.input = nil
+		m.inputID = ""
+		m.status = "取り消しました"
+	case KeyBackspace:
+		if len(m.input) > 0 {
+			m.input = m.input[:len(m.input)-1]
+		}
+		m.status = ""
+	case KeyEnter:
+		text := string(m.input)
+		e, ok := m.findPending(m.inputID)
+		if !ok {
+			m.mode = modeNormal
+			m.input = nil
+			m.inputID = ""
+			m.status = "選択中のリクエストは終了しました"
+			return
+		}
+		if m.mode == modeInputQuestion {
+			if strings.TrimSpace(text) == "" {
+				m.status = "質問文を入力してください"
+				return
+			}
+			if err := m.ctrl.Decide(e.ID, approval.DecisionQuestion, text); err != nil {
+				m.status = "質問を送れませんでした: " + err.Error()
+				return
+			}
+			m.mode = modeNormal
+			m.input = nil
+			m.inputID = ""
+			m.status = "質問を送りました"
+			m.Refresh()
+			return
+		}
+		if err := m.ctrl.Decide(e.ID, approval.DecisionDeny, text); err != nil {
+			m.status = "拒否できませんでした: " + err.Error()
+			return
+		}
+		m.mode = modeNormal
+		m.input = nil
+		m.inputID = ""
+		m.status = "拒否しました"
+		m.Refresh()
+	case KeyRune:
+		r := k.Rune
+		if r < 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return
+		}
+		if len(string(m.input))+utf8.RuneLen(r) > 4096 {
+			m.status = "4096 バイトを超えています"
+			return
+		}
+		m.input = append(m.input, r)
+		m.status = ""
+	}
+}
+
+func (m *Model) handleConfirmKill(k Key) {
+	switch {
+	case k.Kind == KeyEsc || k.Kind == KeyCtrlC:
+		m.mode = modeNormal
+		m.confirmID = ""
+		m.status = "SIGKILL を送りませんでした"
+	case k.Kind == KeyRune && (k.Rune == 'y' || k.Rune == 'Y'):
+		id := m.confirmID
+		m.mode = modeNormal
+		m.confirmID = ""
+		if err := m.ctrl.Interrupt(id, approval.SignalKILL); err != nil {
+			m.status = "SIGKILL を送れませんでした: " + err.Error()
+		} else {
+			m.status = "SIGKILL を送りました"
+		}
+		m.Refresh()
+	case k.Kind == KeyRune && (k.Rune == 'n' || k.Rune == 'N'):
+		m.mode = modeNormal
+		m.confirmID = ""
+		m.status = "SIGKILL を送りませんでした"
+	}
+}
+
+func (m *Model) handleConfirmExit(k Key) {
+	if k.Kind == KeyRune && (k.Rune == 'y' || k.Rune == 'Y') {
+		m.quit = true
+		return
+	}
+	if k.Kind == KeyEsc || k.Kind == KeyCtrlC || (k.Kind == KeyRune && (k.Rune == 'n' || k.Rune == 'N')) {
+		m.mode = modeNormal
+		m.status = "終了を取り消しました"
+	}
+}
+
+func (m *Model) scrollSelected(delta int) {
+	e, ok := m.selectedEntry()
+	if !ok {
+		return
+	}
+	w, h := m.dims()
+	if w < 80 || h < 24 {
+		return
+	}
+	l := layoutFor(w, h)
+	running := m.active == TabRunning
+	rows := buildDetailRows(e, running, m.now(), w-2, len(m.pending))
+	maxOff := len(rows) - l.contentH
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	key := m.scrollKey(m.active, e.ID)
+	off := m.scroll[key] + delta
+	if off < 0 {
+		off = 0
+	}
+	if off > maxOff {
+		off = maxOff
+	}
+	m.scroll[key] = off
+}
+
+func (m *Model) dims() (int, int) {
+	w, h := m.width, m.height
+	if w <= 0 {
+		w = 80
+	}
+	if h <= 0 {
+		h = 24
+	}
+	return w, h
+}
+
+func (m *Model) pageHeight() int {
+	_, h := m.dims()
+	l := layoutFor(80, h)
+	if l.contentH < 1 {
+		return 1
+	}
+	return l.contentH
+}
+
+type layout struct {
+	w, h       int
+	listRows   int
+	sepY       int
+	detailTop  int
+	contentTop int
+	contentH   int
+	statusY    int
+	helpY      int
+}
+
+func layoutFor(w, h int) layout {
+	listRows := h/4 - 1
+	if listRows < 2 {
+		listRows = 2
+	}
+	if listRows > 8 {
+		listRows = 8
+	}
+	sepY := 1 + listRows
+	detailTop := sepY + 1
+	statusY := h - 2
+	helpY := h - 1
+	contentTop := detailTop + 1
+	contentH := statusY - contentTop
+	if contentH < 1 {
+		contentH = 1
+	}
+	return layout{
+		w: w, h: h,
+		listRows:   listRows,
+		sepY:       sepY,
+		detailTop:  detailTop,
+		contentTop: contentTop,
+		contentH:   contentH,
+		statusY:    statusY,
+		helpY:      helpY,
+	}
+}
+
+func (m *Model) Render(w, h int) *Screen {
+	if w < 1 {
+		w = 1
+	}
+	if h < 1 {
+		h = 1
+	}
+	m.width, m.height = w, h
+	s := NewScreen(w, h)
+	s.Clear()
+
+	if w < 80 || h < 24 {
+		drawTooSmall(s, w, h)
+		return s
+	}
+	if m.mode == modeHelp {
+		m.drawHelp(s, w, h)
+		return s
+	}
+
+	l := layoutFor(w, h)
+	m.drawHeader(s, w)
+	m.drawList(s, l)
+	for x := 0; x < w; x++ {
+		s.Put(x, l.sepY, "─", AttrNormal, 1)
+	}
+	m.drawDetail(s, l)
+	if m.mode == modeConfirmKill || m.mode == modeConfirmExit {
+		m.drawConfirm(s, l)
+	}
+	m.drawStatus(s, l)
+	m.drawHelpLine(s, l)
+	return s
+}
+
+func drawTooSmall(s *Screen, w, h int) {
+	lines := []string{
+		"端末サイズが小さすぎます",
+		fmt.Sprintf("80x24 以上に広げてください (現在 %dx%d)", w, h),
+	}
+	for i, line := range lines {
+		y := h/2 - 1 + i
+		if y < 0 || y >= h {
+			continue
+		}
+		text := Sanitize(line)
+		if StringWidth(text) > w {
+			text = TruncateToWidth(text, w)
+		}
+		x := (w - StringWidth(text)) / 2
+		if x < 0 {
+			x = 0
+		}
+		s.Put(x, y, text, AttrNormal, w)
+	}
+}
+
+func (m *Model) drawHeader(s *Screen, w int) {
+	pending := fmt.Sprintf("[待ち (%d)]", len(m.pending))
+	running := fmt.Sprintf("[実行中 (%d)]", len(m.running))
+	x := 1
+	if m.active == TabPending {
+		x += s.Put(x, 0, pending, AttrBold|AttrReverse, w-x)
+	} else {
+		x += s.Put(x, 0, pending, AttrNormal, w-x)
+	}
+	x++
+	if m.active == TabRunning {
+		s.Put(x, 0, running, AttrBold|AttrReverse, w-x)
+	} else {
+		s.Put(x, 0, running, AttrNormal, w-x)
+	}
+}
+
+func (m *Model) drawList(s *Screen, l layout) {
+	list := m.entriesFor(m.active)
+	if len(list) == 0 {
+		msg := "  (待ちリクエストはありません)"
+		if m.active == TabRunning {
+			msg = "  (実行中のコマンドはありません)"
+		}
+		s.Put(0, 1, msg, AttrNormal, l.w)
+		return
+	}
+	idx := m.selectedIndex(m.active)
+	if idx < 0 {
+		idx = 0
+	}
+	start := 0
+	if idx >= l.listRows {
+		start = idx - l.listRows + 1
+	}
+	for row := 0; row < l.listRows; row++ {
+		i := start + row
+		if i >= len(list) {
+			break
+		}
+		e := list[i]
+		y := 1 + row
+		text := m.listRowText(e, i == idx)
+		attr := AttrNormal
+		if i == idx {
+			attr = AttrReverse
+			s.Fill(0, y, l.w, " ", AttrReverse)
+		}
+		text = TruncateToWidth(text, l.w)
+		s.Put(0, y, text, attr, l.w)
+	}
+}
+
+func (m *Model) listRowText(e approval.Entry, selected bool) string {
+	t := e.ReceivedAt
+	if m.active == TabRunning && !e.StartedAt.IsZero() {
+		t = e.StartedAt
+	}
+	summary := e.Explanation
+	if m.active == TabRunning {
+		summary = e.Command
+	}
+	summary = strings.ReplaceAll(Sanitize(summary), "\n", " ")
+	shortID := e.ID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	loc := m.now().Location()
+	return fmt.Sprintf(" %s %s %s  %s", shortID, t.In(loc).Format("15:04:05"), Sanitize(e.TargetName), summary)
+}
+
+func (m *Model) drawDetail(s *Screen, l layout) {
+	innerW := l.w - 2
+	if innerW < 1 {
+		innerW = 1
+	}
+	e, ok := m.selectedEntry()
+	if !ok {
+		msg := "待ちリクエストはありません"
+		if m.active == TabRunning {
+			msg = "実行中のコマンドはありません"
+		}
+		s.Put(1, l.detailTop, msg, AttrBold, innerW)
+		return
+	}
+	running := m.active == TabRunning
+	rows := buildDetailRows(e, running, m.now(), innerW, len(m.pending))
+	maxOff := len(rows) - l.contentH
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	key := m.scrollKey(m.active, e.ID)
+	off := m.scroll[key]
+	if off < 0 {
+		off = 0
+	}
+	if off > maxOff {
+		off = maxOff
+	}
+	m.scroll[key] = off
+	end := off + l.contentH
+	if end > len(rows) {
+		end = len(rows)
+	}
+	header := fmt.Sprintf("詳細 %d-%d / %d 行", off+1, end, len(rows))
+	if maxOff > 0 {
+		header += "  PgUp/PgDn でスクロール"
+	} else {
+		header += "  全体を表示中"
+	}
+	s.Put(1, l.detailTop, TruncateToWidth(header, innerW), AttrBold, innerW)
+	for j := 0; j < l.contentH; j++ {
+		idx := off + j
+		if idx >= len(rows) {
+			break
+		}
+		s.Put(1, l.contentTop+j, rows[idx], AttrNormal, innerW)
+	}
+}
+
+func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendingCount int) []string {
+	if width < 10 {
+		width = 10
+	}
+	var rows []string
+	add := func(s string) {
+		for _, line := range wrapPlain(s, width) {
+			rows = append(rows, line)
+		}
+	}
+	tags := strings.Join(e.Peer.Tags, ", ")
+	if tags == "" {
+		tags = "(なし)"
+	}
+	add("依頼元: " + e.Peer.NodeName + "  タグ: " + tags)
+	add("接続元 IP: " + e.Peer.IP)
+	keyComment := e.Peer.KeyComment
+	if keyComment == "" {
+		keyComment = "(コメントなし)"
+	}
+	add("使用公開鍵: " + e.Peer.KeyFingerprint + "  " + keyComment)
+
+	loc := now.Location()
+	received := e.ReceivedAt.In(loc).Format("15:04:05")
+	if running {
+		started := e.StartedAt.In(loc).Format("15:04:05")
+		elapsed := now.Sub(e.StartedAt)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		add(fmt.Sprintf("ID: %s  開始: %s  経過: %s  実行中", e.ID, started, formatDuration(elapsed)))
+	} else {
+		rem := e.ExpiresAt.Sub(now)
+		if rem < 0 {
+			rem = 0
+		}
+		remSec := int64((rem + time.Second - 1) / time.Second)
+		add(fmt.Sprintf("ID: %s  受信: %s  残り: %s  待ち %d 件", e.ID, received, formatSeconds(remSec), pendingCount))
+	}
+
+	if e.Target.Type == "local" {
+		add("実行場所: このマシン（ゲートウェイ）")
+		add("※ local は手元のファイルや接続したデバイスを使えるコマンドです")
+		add("cwd: " + e.Cwd)
+	} else {
+		portInfo := "既定ポート"
+		if e.Target.Port != 0 {
+			portInfo = fmt.Sprintf("port %d", e.Target.Port)
+		}
+		add(fmt.Sprintf("実行場所: SSH ターゲット %s (%s, %s)", e.TargetName, e.Target.Destination, portInfo))
+		if e.Cwd == "" {
+			add("cwd: (指定なし: ログイン先のホームディレクトリ)")
+		} else {
+			add("cwd: " + e.Cwd)
+		}
+	}
+	rows = append(rows, "")
+	add("説明（エージェントが書いた未検証のテキスト）:")
+	rows = append(rows, formatNumberedRows(e.Explanation, width)...)
+	rows = append(rows, "")
+	add("実行されるコマンド全文:")
+	rows = append(rows, formatNumberedRows(e.Command, width)...)
+	rows = append(rows, "")
+	if e.Target.Type == "local" {
+		add("※ local: この文字列を /bin/sh -c で実行します")
+	} else {
+		add("※ ssh: この文字列をリモートで実行します")
+	}
+	return rows
+}
+
+func formatDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	return formatSeconds(int64(d / time.Second))
+}
+
+func formatSeconds(sec int64) string {
+	if sec < 0 {
+		sec = 0
+	}
+	h := sec / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if h > 0 {
+		return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+	}
+	return fmt.Sprintf("%02d:%02d", m, s)
+}
+
+func (m *Model) drawStatus(s *Screen, l layout) {
+	innerW := l.w - 2
+	if innerW < 1 {
+		innerW = 1
+	}
+	text := ""
+	switch m.mode {
+	case modeInputReason, modeInputQuestion:
+		prompt := "拒否理由: "
+		if m.mode == modeInputQuestion {
+			prompt = "質問: "
+		}
+		input := Sanitize(string(m.input))
+		avail := innerW - StringWidth(prompt) - 1
+		if avail < 0 {
+			avail = 0
+		}
+		text = prompt + tailToWidth(input, avail) + "_"
+	case modeConfirmKill:
+		text = "SIGKILL を送ります。y で実行、n か Esc で取り消し"
+	case modeConfirmExit:
+		text = "終了します。y で終了、n か Esc で取り消し"
+	default:
+		text = m.status
+	}
+	text = Sanitize(text)
+	if StringWidth(text) > innerW {
+		text = TruncateToWidth(text, innerW)
+	}
+	s.Put(1, l.statusY, text, AttrBold, innerW)
+}
+
+func compactHelpText() string {
+	return "Tab切替 ↑↓選択 PgUp/PgDn y認可 n拒否 r理由 q質問 ^C中断 K強制 Esc終了 ?ヘルプ"
+}
+
+func (m *Model) drawHelpLine(s *Screen, l layout) {
+	innerW := l.w - 2
+	if innerW < 1 {
+		innerW = 1
+	}
+	var text string
+	switch m.mode {
+	case modeInputReason, modeInputQuestion:
+		text = "入力: Enter 確定 / Backspace 削除 / Esc 取り消し"
+		if m.status != "" {
+			text = m.status
+		}
+	case modeConfirmKill:
+		text = "y: SIGKILL を送る / n・Esc: 取り消し"
+	case modeConfirmExit:
+		text = "y: 終了 / n・Esc: 取り消し"
+	default:
+		text = compactHelpText()
+	}
+	if StringWidth(text) > innerW {
+		text = TruncateToWidth(text, innerW)
+	}
+	s.Put(1, l.helpY, text, AttrNormal, innerW)
+}
+
+func (m *Model) drawConfirm(s *Screen, l layout) {
+	innerW := l.w - 2
+	// Clear the detail area.
+	for y := l.detailTop; y < l.statusY; y++ {
+		for x := 0; x < l.w; x++ {
+			s.Put(x, y, " ", AttrNormal, 1)
+		}
+	}
+	var title string
+	var lines []string
+	if m.mode == modeConfirmKill {
+		title = "SIGKILL の確認"
+		lines = []string{
+			"選んだ実行中のコマンドに SIGKILL を送ります。",
+			"SIGKILL では後片付けは行われず、ファイルやデータが壊れるおそれがあります。",
+			"[y] 実行    [n] / [Esc] 取り消し",
+		}
+	} else {
+		title = "終了の確認"
+		lines = []string{
+			"待ちリクエストまたは実行中のコマンドがあります。",
+			"終了すると待ちは拒否され、実行中には SIGINT、一定時間で SIGKILL を送ります。",
+			"[y] 終了    [n] / [Esc] 取り消し",
+		}
+	}
+	y := l.contentTop
+	s.Put(2, y, title, AttrBold|AttrReverse, innerW-2)
+	y++
+	if y < l.statusY {
+		s.Put(2, y, "", AttrNormal, innerW-2)
+		y++
+	}
+	for _, line := range lines {
+		for _, wrapped := range wrapPlain(line, innerW-4) {
+			if y >= l.statusY {
+				break
+			}
+			s.Put(2, y, wrapped, AttrNormal, innerW-2)
+			y++
+		}
+	}
+}
+
+func (m *Model) drawHelp(s *Screen, w, h int) {
+	lines := []string{
+		"purrmit キー操作 (任意のキーで閉じます)",
+		"",
+		"Tab        待ちリクエストと実行中の一覧を切り替える",
+		"↑ / ↓      項目を選ぶ",
+		"PgUp/PgDn  選んだ項目の詳細をスクロールする",
+		"y          選んだ待ちリクエストを認可する",
+		"n          選んだ待ちリクエストを拒否する",
+		"r          理由を 1 行入力して拒否する",
+		"q          質問を 1 行入力してエージェントへ返す",
+		"Ctrl+C     選んだ実行中のコマンドへ SIGINT を送る",
+		"K          確認のうえ実行中のコマンドへ SIGKILL を送る",
+		"Esc        終了する (待ちや実行中があるときは確認する)",
+		"?          このキー操作の説明を表示する",
+	}
+	y := 1
+	for i, line := range lines {
+		if y >= h-1 {
+			break
+		}
+		text := Sanitize(line)
+		if i == 0 {
+			s.Put(2, y, TruncateToWidth(text, w-4), AttrBold|AttrReverse, w-4)
+		} else {
+			s.Put(2, y, TruncateToWidth(text, w-4), AttrNormal, w-4)
+		}
+		y++
+	}
+}
