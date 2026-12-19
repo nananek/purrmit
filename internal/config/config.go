@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +16,8 @@ import (
 )
 
 const (
-	DefaultHostname           = "purrmit"
+	DefaultHostnamePrefix     = "purrmit"
+	DefaultHostnameHexDigits  = 5
 	DefaultListenPort         = 22
 	DefaultSSHUser            = "agent"
 	DefaultApprovalTimeoutSec = 600
@@ -180,7 +182,6 @@ func defaults(home string) *Config {
 	}
 	return &Config{
 		Tailscale: TailscaleConfig{
-			Hostname:    DefaultHostname,
 			AuthKeyFile: defaultAuthKeyPath(home, xdgConfig),
 			Tags:        []string{},
 			ListenPort:  DefaultListenPort,
@@ -225,6 +226,13 @@ func Parse(data []byte) (*Config, error) {
 	if err := dec.Decode(&extra); err != io.EOF {
 		return nil, fmt.Errorf("invalid config: must contain exactly one JSON value")
 	}
+	if cfg.Tailscale.Hostname == "" {
+		hostname, err := randomHostname()
+		if err != nil {
+			return nil, fmt.Errorf("generate hostname: %w", err)
+		}
+		cfg.Tailscale.Hostname = hostname
+	}
 	cfg.expandPaths(home)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
@@ -250,6 +258,19 @@ func expandHome(p, home string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+func randomHostname() (string, error) {
+	var buf [DefaultHostnameHexDigits]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	const digits = "0123456789abcdef"
+	out := make([]byte, len(buf))
+	for i, b := range buf {
+		out[i] = digits[b&0x0f]
+	}
+	return DefaultHostnamePrefix + "-" + string(out), nil
 }
 
 // Validate checks the configuration invariants including the auth key file metadata.

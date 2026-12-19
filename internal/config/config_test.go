@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,9 @@ func TestParseDefaultsAndPaths(t *testing.T) {
 	if cfg.MaxConnections != 16 || cfg.MaxPending != 32 || cfg.SSHUser != "agent" {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
+	if cfg.Tailscale.Hostname != "purrmit" {
+		t.Fatalf("explicit hostname = %q, want purrmit", cfg.Tailscale.Hostname)
+	}
 	if cfg.AuthorizedKeysFile != filepath.Join(cfgDir, "authorized_keys") {
 		t.Fatalf("authorized_keys_file = %q", cfg.AuthorizedKeysFile)
 	}
@@ -86,6 +90,9 @@ func TestDefaultListenPortIs22(t *testing.T) {
 	}
 	if cfg.Tailscale.ListenPort != 22 {
 		t.Fatalf("default listen_port = %d, want 22", cfg.Tailscale.ListenPort)
+	}
+	if !regexp.MustCompile(`^purrmit-[0-9a-f]{5}$`).MatchString(cfg.Tailscale.Hostname) {
+		t.Fatalf("default hostname = %q, want purrmit-<5 hex>", cfg.Tailscale.Hostname)
 	}
 }
 

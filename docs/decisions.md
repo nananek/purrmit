@@ -32,6 +32,7 @@
 - **採用**: `tailscale.com/tsnet` をバイナリに組み込み、purrmit 自身が Tailscale ノードになる。ホストの tailscaled、TUN、root 権限、ホスト側の待ち受けポートは使わない。auth key は `ephemeral` と `Reusable` を有効にしたタグ付きのものを 0600 のファイルから毎回読み、tsnet を `Ephemeral: true` で動かす。ノード状態は起動ごとの 0700 一時ディレクトリに置き、終了時に削除する。SSH ホスト鍵は known_hosts の固定を保つため `state_dir` に永続化する。
 - **却下**: 通常の auth key でノード状態を `$XDG_STATE_HOME` に永続化する。使わない間もノードが tailnet に残り、ノード鍵の秘密もディスクに残るため。
 - **採用**: 接続元の検証に WhoIs を使う。TCP 接続の受け入れ時に `LocalClient().WhoIs` でノード情報を取得し、`allowed_tags`（例: `tag:muse-agent`）に一致しなければ閉じる。そのうえで SSH 公開鍵認証を行い、Tailscale と SSH の二重にする。
+- **採用**: ノード名は既定で起動ごとに `purrmit-<5桁の16進>` を生成し、`tailscale.hostname` を指定した場合はその名前に固定する。ephemeral なノードを同時に複数起動しても衝突しないようにするため。
 - **採用**: `listen_port` は tsnet の仮想ポート（既定 22）。SSH の標準ポートに合わせ、ホストの特権ポートや既存 sshd とは競合しない。ホストのインターフェースには待ち受けを開かない。ACL の宛先ポートと一致させる。
 - **採用**: auth key が無ければ fail closed で終了する。対話的な認証 URL には頼らず、エラーを表示して終了する。誤った権限（0600/0400 以外）の auth key ファイルは拒否する。
 - **却下**: ホストの tailscaled が作る Tailscale IP に bind する。ホストの Tailscale 設定と待ち受けポート、特権ポートの扱いに依存するため。

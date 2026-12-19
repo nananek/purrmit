@@ -67,7 +67,6 @@ install -m 600 /dev/null "$config_dir/tailscale-authkey"
 ```json
 {
   "tailscale": {
-    "hostname": "purrmit",
     "auth_key_file": "~/.config/purrmit/tailscale-authkey",
     "tags": ["tag:muse-use"],
     "allowed_tags": ["tag:muse-agent"],
@@ -94,7 +93,7 @@ install -m 600 /dev/null "$config_dir/tailscale-authkey"
 
 | フィールド | 既定値 | 内容 |
 | --- | --- | --- |
-| `tailscale.hostname` | `"purrmit"` | tailnet 上のノード名。`<hostname>.<tailnet>.ts.net` になる |
+| `tailscale.hostname` | 省略時は起動ごとに `purrmit-<5桁の16進>` を生成 | tailnet 上のノード名。`<hostname>.<tailnet>.ts.net` になる。指定すると固定になる |
 | `tailscale.auth_key_file` | `$XDG_CONFIG_HOME/purrmit/tailscale-authkey`（未設定時 `~/.config/purrmit/tailscale-authkey`） | `ephemeral` と `Reusable` を有効にしたタグ付き auth key を 1 行書いた 0600 または 0400 のファイル。起動のたびに必要 |
 | `tailscale.tags` | `[]` | ノードに付けるタグ。ACL の `tagOwners` と auth key の権限に従う |
 | `tailscale.allowed_tags` | なし（必須） | 接続を許可するエージェントのタグ。1 件以上 |
