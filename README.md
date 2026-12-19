@@ -50,7 +50,7 @@ auth key は初回の参加にだけ使います。参加するとノード状�
 
 ### エージェントの SSH 公開鍵を置く
 
-`~/.config/purrmit/authorized_keys` に、エージェントが使う SSH 公開鍵を OpenSSH 形式で書きます。ここに登録した鍵と、SSH ユーザー名 `ssh_user`（既定は `purrmit`）の両方が一致しないと接続できません。
+`~/.config/purrmit/authorized_keys` に、エージェントが使う SSH 公開鍵を OpenSSH 形式で書きます。ここに登録した鍵と、SSH ユーザー名 `ssh_user`（既定は `agent`）の両方が一致しないと接続できません。
 
 ### 設定ファイルを書く
 
@@ -66,7 +66,7 @@ auth key は初回の参加にだけ使います。参加するとノード状�
     "allowed_tags": ["tag:muse-agent"],
     "listen_port": 443
   },
-  "ssh_user": "purrmit",
+  "ssh_user": "agent",
   "authorized_keys_file": "~/.config/purrmit/authorized_keys",
   "state_dir": "~/.local/state/purrmit",
   "approval_timeout_sec": 600,
@@ -93,7 +93,7 @@ auth key は初回の参加にだけ使います。参加するとノード状�
 | `tailscale.tags` | `[]` | ノードに付けるタグ。ACL の `tagOwners` と auth key の権限に従う |
 | `tailscale.allowed_tags` | なし（必須） | 接続を許可するエージェントのタグ。1 件以上 |
 | `tailscale.listen_port` | `443` | tailnet 上で待ち受けるポート（1〜65535）。ACL の宛先ポートと一致させる |
-| `ssh_user` | `"purrmit"` | SSH 接続で受け付けるユーザー名 |
+| `ssh_user` | `"agent"` | SSH 接続で受け付けるユーザー名 |
 | `authorized_keys_file` | `~/.config/purrmit/authorized_keys` | エージェントの公開鍵を OpenSSH 形式で並べたファイル |
 | `state_dir` | `~/.local/state/purrmit` | ホスト鍵と監査ログの置き場（0700） |
 | `approval_timeout_sec` | `600` | 認可待ちの上限（秒）。60〜3600 |
