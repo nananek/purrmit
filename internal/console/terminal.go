@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -45,6 +47,29 @@ parseLoop:
 				continue
 			}
 			if p.buf[1] == '[' {
+				// Legacy X10 mouse reporting: ESC [ M Cb Cx Cy, where each
+				// following byte is the value plus 32. The coordinate bytes
+				// can look like ordinary keys (for example 'y'), so this
+				// must be consumed as one mouse event and never fall
+				// through to rune handling.
+				if len(p.buf) >= 3 && p.buf[2] == 'M' {
+					if len(p.buf) < 6 {
+						if !flush {
+							break parseLoop
+						}
+						keys = append(keys, Key{Kind: KeyOther})
+						p.buf = nil
+						continue
+					}
+					cb, cx, cy := p.buf[3], p.buf[4], p.buf[5]
+					p.buf = p.buf[6:]
+					if cb < 32 || cx < 32 || cy < 32 {
+						keys = append(keys, Key{Kind: KeyOther})
+						continue
+					}
+					keys = append(keys, mouseKey(int(cb)-32, int(cx)-32, int(cy)-32, false))
+					continue
+				}
 				final := -1
 				for i := 2; i < len(p.buf); i++ {
 					if p.buf[i] >= 0x40 && p.buf[i] <= 0x7e {
@@ -54,8 +79,11 @@ parseLoop:
 				}
 				if final < 0 {
 					if flush || len(p.buf) > 32 {
-						keys = append(keys, Key{Kind: KeyEsc})
-						p.buf = p.buf[1:]
+						// Swallow the whole incomplete sequence. Dropping
+						// only the ESC would let the remaining bytes be
+						// read as ordinary keys.
+						keys = append(keys, Key{Kind: KeyOther})
+						p.buf = nil
 						continue
 					}
 					break parseLoop
@@ -132,9 +160,88 @@ parseLoop:
 	return keys
 }
 
+// mouseKey decodes an xterm mouse button code. Coordinates are 1-based as
+// reported by the terminal; the returned event uses 0-based cell positions.
+func mouseKey(code, x, y int, release bool) Key {
+	if x < 1 || y < 1 {
+		return Key{Kind: KeyOther}
+	}
+	// Only the button, modifier, drag and wheel bits are understood.
+	// Extended buttons (128 and up, such as back/forward side buttons)
+	// must not be mistaken for a left click by masking them away.
+	if code&^(3|4|8|16|32|64) != 0 {
+		return Key{Kind: KeyOther}
+	}
+	ev := MouseEvent{
+		X:         x - 1,
+		Y:         y - 1,
+		Release:   release,
+		Drag:      code&32 != 0,
+		Modifiers: code & (4 | 8 | 16),
+	}
+	switch {
+	case code&64 != 0:
+		switch code & 3 {
+		case 0:
+			ev.Button = MouseWheelUp
+		case 1:
+			ev.Button = MouseWheelDown
+		case 2:
+			ev.Button = MouseWheelLeft
+		case 3:
+			ev.Button = MouseWheelRight
+		}
+		ev.Release = false
+		ev.Drag = false
+	default:
+		switch code & 3 {
+		case 0:
+			ev.Button = MouseLeft
+		case 1:
+			ev.Button = MouseMiddle
+		case 2:
+			ev.Button = MouseRight
+		case 3:
+			// Legacy reporting uses button 3 for release and does not
+			// say which button was released.
+			ev.Button = MouseNone
+			ev.Release = true
+		}
+	}
+	return Key{Kind: KeyMouse, Mouse: ev}
+}
+
+// parseSGRMouse parses the SGR (1006) mouse form: ESC [ < Cb ; Cx ; Cy M/m.
+// The final 'M' is a press (or wheel) and 'm' is a release.
+func parseSGRMouse(seq string) (Key, bool) {
+	if len(seq) < 2 || seq[0] != '<' {
+		return Key{}, false
+	}
+	final := seq[len(seq)-1]
+	if final != 'M' && final != 'm' {
+		return Key{}, false
+	}
+	parts := strings.Split(seq[1:len(seq)-1], ";")
+	if len(parts) != 3 {
+		return Key{Kind: KeyOther}, true
+	}
+	nums := make([]int, 3)
+	for i, part := range parts {
+		n, err := strconv.Atoi(part)
+		if err != nil || n < 0 || n > 100000 {
+			return Key{Kind: KeyOther}, true
+		}
+		nums[i] = n
+	}
+	return mouseKey(nums[0], nums[1], nums[2], final == 'm'), true
+}
+
 func mapCSI(seq string) Key {
 	if seq == "" {
 		return Key{Kind: KeyOther}
+	}
+	if key, ok := parseSGRMouse(seq); ok {
+		return key
 	}
 	switch seq[len(seq)-1] {
 	case 'A':
@@ -159,8 +266,12 @@ func mapCSI(seq string) Key {
 }
 
 const (
-	enterScreenSeq = "\x1b[?1049h\x1b[?25l\x1b[2J"
-	leaveScreenSeq = "\x1b[0m\x1b[?25h\x1b[?1049l\x1b[2J\x1b[H"
+	// Alternate screen, normal mouse tracking (1000) with SGR coordinates
+	// (1006), hidden cursor. Mouse tracking is turned off again before
+	// leaving the alternate screen so the shell never receives mouse
+	// reports as input.
+	enterScreenSeq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J"
+	leaveScreenSeq = "\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[2J\x1b[H"
 )
 
 // leaveTerminal restores the screen and terminal mode unconditionally.

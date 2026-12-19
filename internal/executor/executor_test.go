@@ -320,3 +320,85 @@ exit 42
 		t.Fatalf("args = %#v\nwant %#v", gotArgs, wantArgs)
 	}
 }
+
+func TestOutputSnapshotRetainsTail(t *testing.T) {
+	// More output than the retained cap, on both streams. The full
+	// output must still stream to the consumer; only the snapshot is
+	// trimmed to the tail.
+	spec := localSpec(t, `printf 'start\n'; head -c 200000 /dev/zero | tr '\0' 'a'; printf 'end\n'; printf 'oops\n' >&2`, 10*time.Second)
+	h, err := NewRunner().Start(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, events := collect(h)
+	if res.Code != 0 {
+		t.Fatalf("code = %d", res.Code)
+	}
+	var streamed int
+	for _, ev := range events {
+		streamed += len(ev.Data)
+	}
+	wantStreamed := len("start\n") + 200000 + len("end\n") + len("oops\n")
+	if streamed != wantStreamed {
+		t.Fatalf("streamed %d bytes, want %d", streamed, wantStreamed)
+	}
+
+	snap := h.OutputSnapshot()
+	var retained int
+	var tail strings.Builder
+	for _, ev := range snap.Events {
+		retained += len(ev.Data)
+		tail.Write(ev.Data)
+	}
+	if retained > MaxRetainedOutputBytes {
+		t.Fatalf("retained %d bytes, cap %d", retained, MaxRetainedOutputBytes)
+	}
+	if snap.DroppedBytes != int64(wantStreamed-retained) {
+		t.Fatalf("dropped = %d, want %d", snap.DroppedBytes, wantStreamed-retained)
+	}
+	if strings.Contains(tail.String(), "start") {
+		t.Fatal("snapshot kept the beginning instead of the tail")
+	}
+	if !strings.HasSuffix(tail.String(), "end\noops\n") && !strings.HasSuffix(tail.String(), "oops\nend\n") {
+		t.Fatalf("snapshot tail = %q", tail.String()[len(tail.String())-32:])
+	}
+
+	// The snapshot is a copy: mutating it must not affect later ones.
+	if len(snap.Events) > 0 && len(snap.Events[0].Data) > 0 {
+		snap.Events[0].Data[0] = 'Z'
+		again := h.OutputSnapshot()
+		if again.Events[0].Data[0] == 'Z' {
+			t.Fatal("snapshot shares backing storage with the handle")
+		}
+	}
+}
+
+func TestOutputSnapshotWhileRunning(t *testing.T) {
+	spec := localSpec(t, `printf 'first\n'; sleep 2; printf 'second\n'`, 10*time.Second)
+	h, err := NewRunner().Start(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = h.Interrupt(SignalKILL)
+		collect(h)
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap := h.OutputSnapshot()
+		var got strings.Builder
+		for _, ev := range snap.Events {
+			got.Write(ev.Data)
+		}
+		if strings.Contains(got.String(), "first") {
+			if strings.Contains(got.String(), "second") {
+				t.Fatal("snapshot contains output that has not happened yet")
+			}
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("first output never appeared in snapshot: %q", got.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -58,6 +58,13 @@ type Entry struct {
 	ReceivedAt  time.Time
 	ExpiresAt   time.Time
 	StartedAt   time.Time
+	// Output is the retained tail of a running command's stdout and
+	// stderr, for display in the console. It is empty for pending
+	// entries. OutputDroppedBytes counts earlier output that was not
+	// retained. The output is untrusted text and must be sanitized
+	// before it is shown on a terminal.
+	Output             []executor.OutputEvent
+	OutputDroppedBytes int64
 }
 
 type Decision int
@@ -395,7 +402,11 @@ func (q *Queue) Running() []Entry {
 	out := make([]Entry, 0, len(q.runningOrder))
 	for _, id := range q.runningOrder {
 		if run, ok := q.running[id]; ok {
-			out = append(out, run.entry)
+			entry := run.entry
+			snapshot := run.handle.OutputSnapshot()
+			entry.Output = snapshot.Events
+			entry.OutputDroppedBytes = snapshot.DroppedBytes
+			out = append(out, entry)
 		}
 	}
 	return out

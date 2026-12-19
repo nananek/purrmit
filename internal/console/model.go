@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nananek/purrmit/internal/approval"
+	"github.com/nananek/purrmit/internal/executor"
 )
 
 type Controller interface {
@@ -39,11 +40,35 @@ const (
 	KeyEnter
 	KeyBackspace
 	KeyCtrlC
+	KeyMouse
 )
 
+type MouseButton int
+
+const (
+	MouseNone MouseButton = iota
+	MouseLeft
+	MouseMiddle
+	MouseRight
+	MouseWheelUp
+	MouseWheelDown
+	MouseWheelLeft
+	MouseWheelRight
+)
+
+// MouseEvent is one mouse report in 0-based cell coordinates.
+type MouseEvent struct {
+	X, Y      int
+	Button    MouseButton
+	Release   bool
+	Drag      bool
+	Modifiers int
+}
+
 type Key struct {
-	Kind KeyKind
-	Rune rune
+	Kind  KeyKind
+	Rune  rune
+	Mouse MouseEvent
 }
 
 type mode int
@@ -98,14 +123,19 @@ func abbreviateHome(path, home string) string {
 }
 
 type Model struct {
-	ctrl      Controller
-	now       func() time.Time
-	conn      ConnectionInfo
-	pending   []approval.Entry
-	running   []approval.Entry
-	active    Tab
-	selected  map[Tab]string
-	scroll    map[string]int
+	ctrl     Controller
+	now      func() time.Time
+	conn     ConnectionInfo
+	pending  []approval.Entry
+	running  []approval.Entry
+	active   Tab
+	selected map[Tab]string
+	scroll   map[string]int
+	// follow records, per running entry, whether the detail view
+	// follows new output at the bottom. Entries not in the map follow;
+	// scrolling up stops following and scrolling back to the bottom
+	// resumes it.
+	follow    map[string]bool
 	mode      mode
 	input     []rune
 	inputID   string
@@ -114,7 +144,24 @@ type Model struct {
 	quit      bool
 	width     int
 	height    int
+	// mousePress is the button currently held down, if any. Button
+	// actions run on release, and only when the release is on the same
+	// button and the displayed item is still the one that was pressed.
+	mousePress *mousePress
 }
+
+type mousePress struct {
+	action mouseAction
+	mode   mode
+	tab    Tab
+	id     string
+	at     time.Time
+}
+
+// mousePressTimeout bounds how long a button press stays armed. If the
+// release happens outside the terminal it is never reported, and a
+// stale press must not pair with a later release inside the terminal.
+const mousePressTimeout = 10 * time.Second
 
 func NewModel(ctrl Controller, now func() time.Time) *Model {
 	if now == nil {
@@ -125,6 +172,7 @@ func NewModel(ctrl Controller, now func() time.Time) *Model {
 		now:      now,
 		selected: map[Tab]string{TabPending: "", TabRunning: ""},
 		scroll:   make(map[string]int),
+		follow:   make(map[string]bool),
 		width:    80,
 		height:   24,
 	}
@@ -196,6 +244,13 @@ func (m *Model) HandleKey(k Key) {
 	if m.quit {
 		return
 	}
+	if k.Kind == KeyMouse {
+		m.handleMouse(k.Mouse)
+		return
+	}
+	// A keyboard action cancels any half-finished mouse click, so the
+	// later release cannot act on whatever is displayed then.
+	m.mousePress = nil
 	// Capture the item currently displayed before refreshing: a key must never
 	// be applied to a different item that became selected in the meantime.
 	displayedTab := m.active
@@ -243,30 +298,38 @@ func (m *Model) HandleKey(k Key) {
 	case KeyPgDn:
 		m.scrollSelected(m.pageHeight())
 	case KeyCtrlC:
-		if displayedTab != TabRunning {
-			m.status = "実行中のコマンドを選択してください"
-			return
-		}
-		e, ok := m.findRunning(displayedID)
-		if !ok {
-			m.status = "実行中のコマンドは終了しました"
-			return
-		}
-		if err := m.ctrl.Interrupt(e.ID, approval.SignalINT); err != nil {
-			m.status = "SIGINT を送れませんでした: " + err.Error()
-		} else {
-			m.status = "SIGINT を送りました"
-		}
-		m.Refresh()
+		m.interruptSelected(displayedTab, displayedID)
 	case KeyEsc:
-		if len(m.pending) > 0 || len(m.running) > 0 {
-			m.mode = modeConfirmExit
-			m.status = "終了しますか？"
-		} else {
-			m.quit = true
-		}
+		m.requestExit()
 	case KeyRune:
 		m.handleNormalRune(displayedTab, displayedID, k.Rune)
+	}
+}
+
+func (m *Model) interruptSelected(tab Tab, id string) {
+	if tab != TabRunning {
+		m.status = "実行中のコマンドを選択してください"
+		return
+	}
+	e, ok := m.findRunning(id)
+	if !ok {
+		m.status = "実行中のコマンドは終了しました"
+		return
+	}
+	if err := m.ctrl.Interrupt(e.ID, approval.SignalINT); err != nil {
+		m.status = "SIGINT を送れませんでした: " + err.Error()
+	} else {
+		m.status = "SIGINT を送りました"
+	}
+	m.Refresh()
+}
+
+func (m *Model) requestExit() {
+	if len(m.pending) > 0 || len(m.running) > 0 {
+		m.mode = modeConfirmExit
+		m.status = "終了しますか？"
+	} else {
+		m.quit = true
 	}
 }
 
@@ -484,7 +547,11 @@ func (m *Model) scrollSelected(delta int) {
 		maxOff = 0
 	}
 	key := m.scrollKey(m.active, e.ID)
-	off := m.scroll[key] + delta
+	off := m.scroll[key]
+	if running && m.following(key) {
+		off = maxOff
+	}
+	off += delta
 	if off < 0 {
 		off = 0
 	}
@@ -492,6 +559,14 @@ func (m *Model) scrollSelected(delta int) {
 		off = maxOff
 	}
 	m.scroll[key] = off
+	if running {
+		m.follow[key] = off >= maxOff
+	}
+}
+
+func (m *Model) following(key string) bool {
+	follow, ok := m.follow[key]
+	return !ok || follow
 }
 
 func (m *Model) dims() (int, int) {
@@ -658,18 +733,17 @@ func (m *Model) drawConnection(s *Screen, w int) {
 func (m *Model) drawHeader(s *Screen, l layout, w int) {
 	pending := fmt.Sprintf("[待ち (%d)]", len(m.pending))
 	running := fmt.Sprintf("[実行中 (%d)]", len(m.running))
-	x := 1
+	pendingRange, runningRange := m.tabRanges()
+	pendingAttr := AttrBold
 	if m.active == TabPending {
-		x += s.Put(x, l.tabY, pending, AttrBold|AttrReverse, w-x)
-	} else {
-		x += s.Put(x, l.tabY, pending, AttrNormal, w-x)
+		pendingAttr = AttrBold | AttrReverse
 	}
-	x++
+	runningAttr := AttrBold
 	if m.active == TabRunning {
-		s.Put(x, l.tabY, running, AttrBold|AttrReverse, w-x)
-	} else {
-		s.Put(x, l.tabY, running, AttrNormal, w-x)
+		runningAttr = AttrBold | AttrReverse
 	}
+	s.Put(pendingRange[0], l.tabY, pending, pendingAttr, w-pendingRange[0])
+	s.Put(runningRange[0], l.tabY, running, runningAttr, w-runningRange[0])
 }
 
 func (m *Model) drawList(s *Screen, l layout) {
@@ -686,10 +760,7 @@ func (m *Model) drawList(s *Screen, l layout) {
 	if idx < 0 {
 		idx = 0
 	}
-	start := 0
-	if idx >= l.listRows {
-		start = idx - l.listRows + 1
-	}
+	start := m.listStart(l)
 	for row := 0; row < l.listRows; row++ {
 		i := start + row
 		if i >= len(list) {
@@ -748,6 +819,9 @@ func (m *Model) drawDetail(s *Screen, l layout) {
 	}
 	key := m.scrollKey(m.active, e.ID)
 	off := m.scroll[key]
+	if running && m.following(key) {
+		off = maxOff
+	}
 	if off < 0 {
 		off = 0
 	}
@@ -760,9 +834,12 @@ func (m *Model) drawDetail(s *Screen, l layout) {
 		end = len(rows)
 	}
 	header := fmt.Sprintf("詳細 %d-%d / %d 行", off+1, end, len(rows))
-	if maxOff > 0 {
-		header += "  PgUp/PgDn でスクロール"
-	} else {
+	switch {
+	case running && m.following(key) && maxOff > 0:
+		header += "  出力に追従中 (上へスクロールで停止)"
+	case maxOff > 0:
+		header += "  PgUp/PgDn・ホイールでスクロール"
+	default:
 		header += "  全体を表示中"
 	}
 	s.Put(1, l.detailTop, TruncateToWidth(header, innerW), AttrBold, innerW)
@@ -843,6 +920,105 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 	} else {
 		add("※ ssh: この文字列をリモートで実行します")
 	}
+	if running {
+		rows = append(rows, "")
+		add("標準出力・標準エラー（末尾）:")
+		if e.OutputDroppedBytes > 0 {
+			add(fmt.Sprintf("※ 先頭 %d バイトは表示用に保持していません", e.OutputDroppedBytes))
+		}
+		rows = append(rows, formatOutputRows(e.Output, width)...)
+	}
+	return rows
+}
+
+// maxDisplayedOutputLines bounds how many output lines are formatted
+// for the detail view. The retained tail is already byte-bounded, but
+// many short lines could otherwise make every redraw format tens of
+// thousands of rows.
+const maxDisplayedOutputLines = 500
+
+type outputLine struct {
+	stream executor.Stream
+	text   string
+}
+
+// formatOutputRows renders retained stdout/stderr for the detail view.
+// Output is untrusted: every line goes through Sanitize (via
+// LayoutNumbered) so OSC, CSI and other control sequences are shown as
+// visible escapes and never reach the terminal.
+func formatOutputRows(events []executor.OutputEvent, width int) []string {
+	if len(events) == 0 {
+		return []string{"(まだ出力はありません)"}
+	}
+	var lines []outputLine
+	var cur []byte
+	var curStream executor.Stream
+	started := false
+	flush := func() {
+		text := strings.TrimSuffix(string(cur), "\r")
+		lines = append(lines, outputLine{stream: curStream, text: text})
+		cur = nil
+		started = false
+	}
+	for _, ev := range events {
+		data := ev.Data
+		for len(data) > 0 {
+			if started && ev.Stream != curStream {
+				// The other stream produced output in the middle of
+				// a line. Show the partial line as it stands so the
+				// order stays readable.
+				flush()
+			}
+			if !started {
+				curStream = ev.Stream
+				started = true
+			}
+			i := 0
+			for i < len(data) && data[i] != '\n' {
+				i++
+			}
+			cur = append(cur, data[:i]...)
+			if i < len(data) {
+				flush()
+				data = data[i+1:]
+			} else {
+				data = nil
+			}
+		}
+	}
+	if started {
+		flush()
+	}
+	if len(lines) == 0 {
+		return []string{"(まだ出力はありません)"}
+	}
+	omitted := 0
+	if len(lines) > maxDisplayedOutputLines {
+		omitted = len(lines) - maxDisplayedOutputLines
+		lines = lines[omitted:]
+	}
+	const prefixWidth = 6
+	contentWidth := width - prefixWidth
+	if contentWidth < 1 {
+		contentWidth = 1
+	}
+	var rows []string
+	if omitted > 0 {
+		rows = append(rows, fmt.Sprintf("※ 前の %d 行は表示していません", omitted))
+	}
+	for _, line := range lines {
+		prefix := "out | "
+		if line.stream == executor.StreamStderr {
+			prefix = "err | "
+		}
+		for _, r := range LayoutNumbered(line.text, contentWidth) {
+			if r.Continue {
+				rows = append(rows, "    -> "+r.Text)
+			} else {
+				rows = append(rows, prefix+r.Text)
+			}
+		}
+	}
 	return rows
 }
 
@@ -898,8 +1074,16 @@ func (m *Model) drawStatus(s *Screen, l layout) {
 	s.Put(1, l.statusY, text, AttrBold, innerW)
 }
 
-func compactHelpText() string {
-	return "Tab切替 ↑↓選択 PgUp/PgDn y認可 n拒否 r理由 q質問 ^C中断 K強制 Esc終了 ?ヘルプ"
+// helpLineText is the bottom line as plain text, for width checks.
+func (m *Model) helpLineText() string {
+	var parts []string
+	for _, b := range m.buttons() {
+		parts = append(parts, b.label)
+	}
+	if hint := m.buttonHint(); hint != "" {
+		parts = append(parts, hint)
+	}
+	return strings.Join(parts, " ")
 }
 
 func (m *Model) drawHelpLine(s *Screen, l layout) {
@@ -907,24 +1091,21 @@ func (m *Model) drawHelpLine(s *Screen, l layout) {
 	if innerW < 1 {
 		innerW = 1
 	}
-	var text string
-	switch m.mode {
-	case modeInputReason, modeInputQuestion:
-		text = "入力: Enter 確定 / Backspace 削除 / Esc 取り消し"
-		if m.status != "" {
-			text = m.status
+	ranges, _ := m.buttonRanges()
+	for i, b := range m.buttons() {
+		attr := AttrBold
+		if m.mousePress != nil && m.mousePress.action == b.action && m.mousePress.mode == m.mode &&
+			m.now().Sub(m.mousePress.at) <= mousePressTimeout {
+			attr = AttrBold | AttrReverse
 		}
-	case modeConfirmKill:
-		text = "y: SIGKILL を送る / n・Esc: 取り消し"
-	case modeConfirmExit:
-		text = "y: 終了 / n・Esc: 取り消し"
-	default:
-		text = compactHelpText()
+		s.Put(ranges[i][0], l.helpY, b.label, attr, innerW-(ranges[i][0]-1))
 	}
-	if StringWidth(text) > innerW {
-		text = TruncateToWidth(text, innerW)
+	if hint := m.buttonHint(); hint != "" {
+		_, x := m.buttonRanges()
+		if x < l.w-1 {
+			s.Put(x, l.helpY, TruncateToWidth(hint, l.w-1-x), AttrNormal, l.w-1-x)
+		}
 	}
-	s.Put(1, l.helpY, text, AttrNormal, innerW)
 }
 
 func (m *Model) drawConfirm(s *Screen, l layout) {
@@ -972,7 +1153,7 @@ func (m *Model) drawConfirm(s *Screen, l layout) {
 
 func (m *Model) drawHelp(s *Screen, w, h int) {
 	lines := []string{
-		"purrmit キー操作 (任意のキーで閉じます)",
+		"purrmit 操作 (任意のキーかクリックで閉じます)",
 		"",
 		"Tab        待ちリクエストと実行中の一覧を切り替える",
 		"↑ / ↓      項目を選ぶ",
@@ -984,7 +1165,12 @@ func (m *Model) drawHelp(s *Screen, w, h int) {
 		"Ctrl+C     選んだ実行中のコマンドへ SIGINT を送る",
 		"K          確認のうえ実行中のコマンドへ SIGKILL を送る",
 		"Esc        終了する (待ちや実行中があるときは確認する)",
-		"?          このキー操作の説明を表示する",
+		"?          この操作の説明を表示する",
+		"",
+		"マウス     タブと一覧をクリックして選ぶ",
+		"ホイール   一覧の上では項目を選び、それ以外では詳細をスクロールする",
+		"ボタン     下部の [ ] をクリックする。押して同じボタンで離すと実行する",
+		"文字選択   端末によっては Shift を押しながらドラッグする",
 	}
 	y := 1
 	for i, line := range lines {

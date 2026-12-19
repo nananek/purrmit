@@ -48,10 +48,19 @@ func (s *Screen) at(x, y int) *Cell {
 }
 
 // Put draws a single display line at (x,y) within maxWidth columns.
+//
+// The text is sanitized here as a last line of defence, even though
+// callers sanitize untrusted text before wrapping it: command output and
+// explanations are attacker-controlled, and an OSC, CSI, DCS or APC
+// sequence in them must never reach the terminal as a control sequence
+// (OSC 52 would write the clipboard, OSC 8 would forge a link, and so
+// on). Sanitizing already-sanitized text is a no-op, because the visible
+// escapes it produces contain no control characters.
 func (s *Screen) Put(x, y int, text string, attr Attr, maxWidth int) int {
 	if y < 0 || y >= s.H {
 		return 0
 	}
+	text = strings.ReplaceAll(Sanitize(text), "\n", `\n`)
 	used := 0
 	lastCellX := -1
 	for _, r := range text {
@@ -90,6 +99,7 @@ func (s *Screen) Fill(x, y, w int, text string, attr Attr) {
 	if y < 0 || y >= s.H || w < 1 {
 		return
 	}
+	text = strings.ReplaceAll(Sanitize(text), "\n", `\n`)
 	rw := StringWidth(text)
 	if rw < 1 {
 		rw = 1
