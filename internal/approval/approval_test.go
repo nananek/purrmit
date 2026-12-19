@@ -239,15 +239,6 @@ func TestSubmitAllowInterruptFinishAndAudit(t *testing.T) {
 
 	handle.finish(0, false)
 	waitFor(t, time.Second, func() bool { return len(q.Running()) == 0 })
-	waitFor(t, time.Second, func() bool {
-		recs := readAuditRecords(t, auditPath)
-		for _, r := range recs {
-			if r["type"] == "execution" {
-				return true
-			}
-		}
-		return false
-	})
 	recs := readAuditRecords(t, auditPath)
 	types := make([]string, 0, len(recs))
 	for _, r := range recs {

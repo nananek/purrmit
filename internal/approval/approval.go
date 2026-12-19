@@ -313,12 +313,12 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 func (q *Queue) watchExecution(id string, handle executor.Handle) {
 	<-handle.Done()
 	res := handle.Result()
+	q.logExecutionResult(id, res)
 	q.mu.Lock()
 	delete(q.running, id)
 	q.runningOrder = filterRunningOrder(q.runningOrder, q.running)
 	q.signalRunningChangedLocked()
 	q.mu.Unlock()
-	q.logExecutionResult(id, res)
 }
 
 func (q *Queue) signalRunningChangedLocked() {
