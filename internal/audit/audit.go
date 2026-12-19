@@ -34,10 +34,18 @@ type RequestRecord struct {
 	KeyComment     string   `json:"key_comment"`
 	Target         string   `json:"target"`
 	Cwd            string   `json:"cwd"`
+	Kind           string   `json:"kind"`
 	Command        string   `json:"command"`
-	Explanation    string   `json:"explanation"`
-	TimeoutSec     int      `json:"timeout_sec"`
-	Digest         string   `json:"digest"`
+	// File command fields. The content itself is never logged; its
+	// hash and size are enough to identify what was approved.
+	Path           string `json:"path,omitempty"`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
+	ContentSHA256  string `json:"content_sha256,omitempty"`
+	ContentBytes   int    `json:"content_bytes,omitempty"`
+	Mode           string `json:"mode,omitempty"`
+	Explanation    string `json:"explanation"`
+	TimeoutSec     int    `json:"timeout_sec"`
+	Digest         string `json:"digest"`
 }
 
 type DecisionRecord struct {

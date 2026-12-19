@@ -194,16 +194,21 @@ func TestLayoutNumberedAndLongText(t *testing.T) {
 	}
 	var stripped strings.Builder
 	for _, row := range formatted {
-		if StringWidth(row) > 78 {
-			t.Fatalf("formatted row exceeds width (%d): %q", StringWidth(row), row)
+		text := row.text()
+		if StringWidth(text) > 78 {
+			t.Fatalf("formatted row exceeds width (%d): %q", StringWidth(text), text)
 		}
-		if strings.ContainsAny(row, "\x1b\r\x00") {
-			t.Fatalf("raw control in row: %q", row)
+		if strings.ContainsAny(text, "\x1b\r\x00") {
+			t.Fatalf("raw control in row: %q", text)
 		}
-		if len(row) < numberedPrefixWidth {
-			t.Fatalf("short formatted row: %q", row)
+		if len(text) < numberedPrefixWidth {
+			t.Fatalf("short formatted row: %q", text)
 		}
-		stripped.WriteString(row[numberedPrefixWidth:])
+		stripped.WriteString(text[numberedPrefixWidth:])
+		// The line number is plain and the body is bold.
+		if len(row.segments) != 2 || row.segments[0].attr != AttrNormal || row.segments[1].attr != AttrBold {
+			t.Fatalf("numbered row segments = %+v, want plain number and bold body", row.segments)
+		}
 	}
 	if stripped.String() != Sanitize(long) {
 		t.Fatal("wrapping lost or altered text content")
@@ -723,5 +728,90 @@ func TestLeaveTerminalRestores(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "\x1b[?1006l") || !strings.Contains(buf.String(), "\x1b[?1000l") {
 		t.Fatalf("cleanup sequence does not disable mouse reporting: %q", buf.String())
+	}
+}
+
+func TestNumberedBodyIsBoldAndNumberIsPlain(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	s := m.Render(80, 24)
+	// Find the explanation body row "    1 | p1 の説明" and check the
+	// attributes cell by cell: the number and separator are plain, the
+	// body text is bold.
+	found := false
+	for y := 0; y < s.H; y++ {
+		row := screenRow(s, y)
+		idx := strings.Index(row, "1 | p1")
+		if idx < 0 {
+			continue
+		}
+		found = true
+		// Detail rows start at x=1; the prefix is 8 columns wide.
+		if attr := s.cells[y*s.W+1+4].Attr; attr&AttrBold != 0 {
+			t.Fatalf("line number cell is bold: attr=%v row=%q", attr, row)
+		}
+		if attr := s.cells[y*s.W+1+8].Attr; attr&AttrBold == 0 {
+			t.Fatalf("body cell is not bold: attr=%v row=%q", attr, row)
+		}
+	}
+	if !found {
+		t.Fatalf("explanation row not found:\n%s", screenText(s))
+	}
+}
+
+func TestFileCommandDetail(t *testing.T) {
+	e := testEntry("f1")
+	e.Kind = "edit"
+	e.Command = "edit /tmp/work/app.conf"
+	e.Path = "/tmp/work/app.conf"
+	e.Content = "key = new\n"
+	e.ExpectedSHA256 = strings.Repeat("a", 64)
+	rows := buildDetailRows(e, false, fixedNow(), 78, 1)
+	var texts []string
+	for _, row := range rows {
+		texts = append(texts, row.text())
+	}
+	joined := strings.Join(texts, "\n")
+	for _, want := range []string{
+		"ファイルの編集 (edit):",
+		"path: /tmp/work/app.conf",
+		"現在の内容の SHA-256 (expected_sha256):",
+		strings.Repeat("a", 64),
+		"新しい内容全文:",
+		"1 | key = new",
+		"一致しない場合は書き込みません",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("edit detail missing %q:\n%s", want, joined)
+		}
+	}
+	if strings.Contains(joined, "実行されるコマンド全文") {
+		t.Fatalf("edit detail must not show a shell command:\n%s", joined)
+	}
+
+	e.Kind = "create"
+	e.Mode = 0o600
+	e.ExpectedSHA256 = ""
+	joined = ""
+	for _, row := range buildDetailRows(e, false, fixedNow(), 78, 1) {
+		joined += row.text() + "\n"
+	}
+	for _, want := range []string{"ファイルの新規作成 (create):", "mode: 0600", "上書きしません"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("create detail missing %q:\n%s", want, joined)
+		}
+	}
+
+	e.Kind = "fetch"
+	e.Content = ""
+	joined = ""
+	for _, row := range buildDetailRows(e, false, fixedNow(), 78, 1) {
+		joined += row.text() + "\n"
+	}
+	for _, want := range []string{"ファイルの読み取り (fetch):", "path: /tmp/work/app.conf", "エージェントへ送ります"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("fetch detail missing %q:\n%s", want, joined)
+		}
 	}
 }

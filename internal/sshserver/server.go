@@ -272,7 +272,7 @@ func (s *Server) handleSession(session ssh.Channel, requests <-chan *ssh.Request
 			var payload struct {
 				Command string
 			}
-			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || payload.Command != "request" {
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || !protocol.IsKind(payload.Command) {
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
@@ -283,7 +283,7 @@ func (s *Server) handleSession(session ssh.Channel, requests <-chan *ssh.Request
 					return
 				}
 			}
-			s.processRequest(session, raw, connClosed, timer, peer)
+			s.processRequest(session, raw, connClosed, timer, peer, payload.Command)
 			return
 		}
 	}
@@ -294,7 +294,7 @@ type readResult struct {
 	err       *protocol.Error
 }
 
-func (s *Server) processRequest(session ssh.Channel, raw net.Conn, connClosed <-chan struct{}, timer *time.Timer, peer approval.PeerInfo) {
+func (s *Server) processRequest(session ssh.Channel, raw net.Conn, connClosed <-chan struct{}, timer *time.Timer, peer approval.PeerInfo, kind string) {
 	reqCh := make(chan readResult, 1)
 	opts := protocol.Options{
 		DefaultExecTimeoutSec: s.cfg.DefaultExecTimeoutSec,
@@ -305,7 +305,7 @@ func (s *Server) processRequest(session ssh.Channel, raw net.Conn, connClosed <-
 		},
 	}
 	go func() {
-		v, perr := protocol.ReadAndValidate(session, opts)
+		v, perr := protocol.ReadAndValidateKind(session, kind, opts)
 		reqCh <- readResult{validated: v, err: perr}
 	}()
 
@@ -352,6 +352,12 @@ func (s *Server) processRequest(session ssh.Channel, raw net.Conn, connClosed <-
 		cwd := executor.ResolveSSHCwd(target, val.Snapshot.Cwd)
 		effectiveCwd = cwd
 		execCommand = executor.RemoteCommand(val.Snapshot.Command, cwd)
+	}
+	if protocol.IsFileKind(kind) {
+		// File commands have no shell command. The summary is what
+		// the running list shows; the detail view shows the path,
+		// the hashes and the full new content from the snapshot.
+		execCommand = kind + " " + val.Snapshot.Path
 	}
 
 	sub := approval.Submission{

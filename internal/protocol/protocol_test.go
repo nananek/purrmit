@@ -219,3 +219,96 @@ func TestQuestionAndReasonValidation(t *testing.T) {
 		t.Fatal("long reason must be rejected")
 	}
 }
+
+func TestValidateFileKinds(t *testing.T) {
+	hash := strings.Repeat("0123456789abcdef", 4)
+
+	res, perr := ValidateKind([]byte(`{"explanation":"設定を読む","target":"local","path":"app.conf"}`), KindFetch, defaultOpts())
+	if perr != nil {
+		t.Fatalf("fetch: %v", perr)
+	}
+	if res.Snapshot.Kind != KindFetch || res.Snapshot.Path != "app.conf" {
+		t.Fatalf("fetch snapshot = %+v", res.Snapshot)
+	}
+
+	res, perr = ValidateKind([]byte(`{"explanation":"作る","target":"local","path":"/tmp/new.conf","content":"a\nb\n"}`), KindCreate, defaultOpts())
+	if perr != nil {
+		t.Fatalf("create: %v", perr)
+	}
+	if res.Snapshot.Mode != DefaultCreateMode {
+		t.Fatalf("create mode = %o, want %o", res.Snapshot.Mode, DefaultCreateMode)
+	}
+	if res.Snapshot.ContentSHA256() == "" || len(res.Snapshot.ContentSHA256()) != 64 {
+		t.Fatalf("content hash = %q", res.Snapshot.ContentSHA256())
+	}
+
+	res, perr = ValidateKind([]byte(`{"explanation":"作る","target":"local","path":"x","content":"","mode":"0600"}`), KindCreate, defaultOpts())
+	if perr != nil {
+		t.Fatalf("create empty with mode: %v", perr)
+	}
+	if res.Snapshot.Mode != 0o600 || res.Snapshot.Content != "" {
+		t.Fatalf("create snapshot = %+v", res.Snapshot)
+	}
+
+	res, perr = ValidateKind([]byte(`{"explanation":"直す","target":"prod","path":"/srv/app.conf","content":"new\n","expected_sha256":"`+hash+`"}`), KindEdit, defaultOpts())
+	if perr != nil {
+		t.Fatalf("edit: %v", perr)
+	}
+	if res.Snapshot.ExpectedSHA256 != hash {
+		t.Fatalf("edit snapshot = %+v", res.Snapshot)
+	}
+}
+
+func TestValidateFileKindErrors(t *testing.T) {
+	hash := strings.Repeat("a", 64)
+	cases := []struct {
+		name string
+		kind string
+		body string
+	}{
+		{"fetch missing path", KindFetch, `{"explanation":"a","target":"local"}`},
+		{"fetch with content", KindFetch, `{"explanation":"a","target":"local","path":"x","content":"y"}`},
+		{"fetch with command", KindFetch, `{"explanation":"a","target":"local","path":"x","command":"cat x"}`},
+		{"create missing content", KindCreate, `{"explanation":"a","target":"local","path":"x"}`},
+		{"create with expected hash", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `"}`},
+		{"create bad mode text", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":"rwx"}`},
+		{"create mode setuid", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":"4755"}`},
+		{"create mode number", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":420}`},
+		{"edit missing hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y"}`},
+		{"edit short hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"abc"}`},
+		{"edit uppercase hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + strings.Repeat("A", 64) + `"}`},
+		{"edit with mode", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `","mode":"0644"}`},
+		{"path directory", KindFetch, `{"explanation":"a","target":"local","path":"/tmp/"}`},
+		{"path root", KindFetch, `{"explanation":"a","target":"local","path":"/"}`},
+		{"path dotdot", KindFetch, `{"explanation":"a","target":"local","path":".."}`},
+		{"path control", KindFetch, "{\"explanation\":\"a\",\"target\":\"local\",\"path\":\"x\\u0001y\"}"},
+		{"content NUL", KindCreate, "{\"explanation\":\"a\",\"target\":\"local\",\"path\":\"x\",\"content\":\"a\\u0000b\"}"},
+		{"content too large", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"` + strings.Repeat("a", MaxFileBytes+1) + `"}`},
+		{"command kind with path", KindCommand, `{"explanation":"a","target":"local","command":"ls","path":"x"}`},
+		{"unknown kind", "delete", `{"explanation":"a","target":"local","path":"x"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, perr := ValidateKind([]byte(tc.body), tc.kind, defaultOpts())
+			if perr == nil || perr.Code != CodeInvalidRequest {
+				t.Fatalf("expected invalid_request, got %v", perr)
+			}
+		})
+	}
+}
+
+func TestFileRequestSizeLimit(t *testing.T) {
+	// Content at the limit fits in a file request even though it is far
+	// beyond the shell command request limit.
+	body := `{"explanation":"a","target":"local","path":"x","content":"` + strings.Repeat("a", MaxFileBytes) + `"}`
+	if len(body) <= MaxRequestBytes {
+		t.Fatal("bad fixture")
+	}
+	if _, perr := ReadAndValidateKind(strings.NewReader(body), KindCreate, defaultOpts()); perr != nil {
+		t.Fatalf("create at content limit: %v", perr)
+	}
+	over := body + strings.Repeat(" ", MaxFileRequestBytes)
+	if _, perr := ReadAndValidateKind(strings.NewReader(over), KindCreate, defaultOpts()); perr == nil {
+		t.Fatal("expected over-limit file request to be rejected")
+	}
+}

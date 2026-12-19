@@ -220,13 +220,16 @@ func wrapPlain(text string, width int) []string {
 
 const numberedPrefixWidth = 8
 
-func formatNumberedRows(text string, width int) []string {
+// formatNumberedRows renders text with line numbers. The number stays
+// in the normal attribute and the body is bold, so the eye lands on the
+// text being checked rather than on the numbers.
+func formatNumberedRows(text string, width int) []detailRow {
 	contentWidth := width - numberedPrefixWidth
 	if contentWidth < 1 {
 		contentWidth = 1
 	}
 	rows := LayoutNumbered(text, contentWidth)
-	out := make([]string, 0, len(rows))
+	out := make([]detailRow, 0, len(rows))
 	for _, r := range rows {
 		var prefix string
 		if r.Continue {
@@ -234,7 +237,10 @@ func formatNumberedRows(text string, width int) []string {
 		} else {
 			prefix = fmt.Sprintf("%5d | ", r.LineNo)
 		}
-		out = append(out, prefix+r.Text)
+		out = append(out, detailRow{segments: []detailSegment{
+			{text: prefix, attr: AttrNormal},
+			{text: r.Text, attr: AttrBold},
+		}})
 	}
 	return out
 }
