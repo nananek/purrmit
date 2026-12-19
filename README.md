@@ -7,7 +7,7 @@ purrmit は、クラウドエージェント（Muse など）にローカルマ�
 ## できること
 
 - **説明のない依頼は実行しません。** エージェントはコマンドごとに説明を付けて依頼します。
-- **ユーザーがコマンド全文を確認して認可します。** `purrmit console` を開いた端末に、説明、ターゲット、cwd、実際に実行されるコマンド全文を表示します。10 分応答がなければ自動拒否します。
+- **ユーザーがコマンド全文を確認して認可します。** `purrmit` を起動した端末の全画面 TUI に、説明、ターゲット、cwd、実際に実行されるコマンド全文を表示します。10 分応答がなければ自動拒否します。
 - **認可・拒否に加えて、質問を返せます。** 質問を返すとその依頼は実行せずに終了します。エージェントは説明やコマンドを修正して、新しい依頼を出し直します。
 - **実行中のコマンドを Ctrl+C で中断できます。** 認可した後でも、実行中の一覧で選んだコマンドに SIGINT を送れます。`local` ではプロセスグループに届きます。SSH ターゲットでは接続を切り、リモート側の停止は保証されません。
 - **認可は毎回 1 件ずつです。** 恒久許可やセッション中の自動許可はなく、同じコマンドでも毎回認可が必要です。
@@ -42,19 +42,23 @@ purrmit は Tailscale のノード機能を内蔵し、自分自身が tailnet �
 3. ゲートウェイ用のタグ付き auth key を発行し、0600 のファイルに 1 行で置きます。
 
 ```sh
-install -m 600 /dev/null ~/.config/purrmit/tailscale-authkey
+config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/purrmit"
+install -d -m 700 "$config_dir"
+install -m 600 /dev/null "$config_dir/tailscale-authkey"
 # エディタで tskey-auth-... を 1 行書く
 ```
 
-auth key は初回の参加にだけ使います。参加するとノード状態が `state_dir` に保存されるので、auth key ファイルは削除して構いません。ファイルの権限が 0600 または 0400 でない場合は起動しません。
+既定の設定ディレクトリは XDG Base Directory に従い、`$XDG_CONFIG_HOME/purrmit`（`XDG_CONFIG_HOME` が未設定または空なら `~/.config/purrmit`）です。auth key は初回の参加にだけ使います。参加するとノード状態が `state_dir`（既定 `$XDG_STATE_HOME/purrmit/tsnet`、未設定なら `~/.local/state/purrmit/tsnet`）に保存されるので、auth key ファイルは削除して構いません。ファイルの権限が 0600 または 0400 でない場合は起動しません。
 
 ### エージェントの SSH 公開鍵を置く
 
-`~/.config/purrmit/authorized_keys` に、エージェントが使う SSH 公開鍵を OpenSSH 形式で書きます。ここに登録した鍵と、SSH ユーザー名 `ssh_user`（既定は `agent`）の両方が一致しないと接続できません。
+`$XDG_CONFIG_HOME/purrmit/authorized_keys`（未設定なら `~/.config/purrmit/authorized_keys`）に、エージェントが使う SSH 公開鍵を OpenSSH 形式で書きます。ここに登録した鍵と、SSH ユーザー名 `ssh_user`（既定は `agent`）の両方が一致しないと接続できません。
 
 ### 設定ファイルを書く
 
-`~/.config/purrmit/config.json` に設定を書きます。`-config` で別のパスを指定することもできます。未知のフィールドがあると起動時にエラーになります。
+`purrmit` は既定で `$XDG_CONFIG_HOME/purrmit/config.json`（未設定なら `~/.config/purrmit/config.json`）を読みます。別のファイルを使うときは `purrmit --conf /path/to/conf` のように指定します。未知のフィールドがあると起動時にエラーになります。
+
+次の例は、XDG の環境変数が未設定の場合のパスを書いています。既定のパスを使う場合は、パスのフィールドを省略しても構いません。
 
 ```json
 {
@@ -88,14 +92,14 @@ auth key は初回の参加にだけ使います。参加するとノード状�
 | フィールド | 既定値 | 内容 |
 | --- | --- | --- |
 | `tailscale.hostname` | `"purrmit"` | tailnet 上のノード名。`<hostname>.<tailnet>.ts.net` になる |
-| `tailscale.auth_key_file` | `~/.config/purrmit/tailscale-authkey` | タグ付き auth key を 1 行書いた 0600 または 0400 のファイル。初回参加に必要。ノード状態があれば省略・削除できる |
-| `tailscale.state_dir` | `~/.local/state/purrmit/tsnet` | ノード状態の保存先（0700）。秘密情報を含む |
+| `tailscale.auth_key_file` | `$XDG_CONFIG_HOME/purrmit/tailscale-authkey`（未設定時 `~/.config/purrmit/tailscale-authkey`） | タグ付き auth key を 1 行書いた 0600 または 0400 のファイル。初回参加に必要。ノード状態があれば省略・削除できる |
+| `tailscale.state_dir` | `$XDG_STATE_HOME/purrmit/tsnet`（未設定時 `~/.local/state/purrmit/tsnet`） | ノード状態の保存先（0700）。秘密情報を含む |
 | `tailscale.tags` | `[]` | ノードに付けるタグ。ACL の `tagOwners` と auth key の権限に従う |
 | `tailscale.allowed_tags` | なし（必須） | 接続を許可するエージェントのタグ。1 件以上 |
 | `tailscale.listen_port` | `443` | tailnet 上で待ち受けるポート（1〜65535）。ACL の宛先ポートと一致させる |
 | `ssh_user` | `"agent"` | SSH 接続で受け付けるユーザー名 |
-| `authorized_keys_file` | `~/.config/purrmit/authorized_keys` | エージェントの公開鍵を OpenSSH 形式で並べたファイル |
-| `state_dir` | `~/.local/state/purrmit` | ホスト鍵と監査ログの置き場（0700） |
+| `authorized_keys_file` | `$XDG_CONFIG_HOME/purrmit/authorized_keys`（未設定時 `~/.config/purrmit/authorized_keys`） | エージェントの公開鍵を OpenSSH 形式で並べたファイル |
+| `state_dir` | `$XDG_STATE_HOME/purrmit`（未設定時 `~/.local/state/purrmit`） | ホスト鍵と監査ログの置き場（0700） |
 | `approval_timeout_sec` | `600` | 認可待ちの上限（秒）。60〜3600 |
 | `default_exec_timeout_sec` | `300` | `timeout_sec` を省略したときの実行上限（秒） |
 | `max_exec_timeout_sec` | `3600` | `timeout_sec` に指定できる最大値（秒） |
@@ -111,13 +115,20 @@ auth key は初回の参加にだけ使います。参加するとノード状�
 
 ### 起動する
 
-ゲートウェイ上で `purrmit serve` を systemd user unit として常駐させます。認可コンソールは同じホストの端末で `purrmit console` として開きます。ログインしていない間も動かす場合は `loginctl enable-linger` を使います。
+必要なときにターミナルから `purrmit` を実行します。`purrmit` はフォアグラウンドで動き、同じ端末に全画面 TUI を開きます。常駐させません。
 
-purrmit は起動したシェルの環境変数をそのまま引き継ぎ、`local` で実行するコマンドにも渡します。`SSH_AUTH_SOCK`、`GNUPGHOME`、`XDG_RUNTIME_DIR`、D-Bus などがそのまま見えるので、pinentry のダイアログはデスクトップに表示されます。systemd user unit から起動する場合は、`systemctl --user import-environment` などで対話シェルの環境を unit に取り込んでください。
+```sh
+purrmit
+purrmit --conf /path/to/conf
+```
 
-## 認可コンソールの操作
+TUI を開かずに動かす `--headless` は、Web 承認 UI などを実装するときの将来の拡張です。
 
-認可コンソールは全画面の TUI です。上部に待ちリクエストと実行中の一覧、中央に選んだ項目の詳細（説明、実行場所、cwd、コマンド全文）、下部に状態メッセージとキー操作の案内を同時に表示します。長いコマンドは中央の領域でスクロールして全文を確認できます。
+purrmit は起動したシェルの環境変数をそのまま引き継ぎ、`local` で実行するコマンドにも渡します。`SSH_AUTH_SOCK`、`GNUPGHOME`、`XDG_RUNTIME_DIR`、D-Bus などがそのまま見えるので、pinentry のダイアログはデスクトップに表示されます。
+
+## 認可画面の操作
+
+認可画面は全画面の TUI です。上部に待ちリクエストと実行中の一覧、中央に選んだ項目の詳細（説明、実行場所、cwd、コマンド全文）、下部に状態メッセージとキー操作の案内を同時に表示します。長いコマンドは中央の領域でスクロールして全文を確認できます。
 
 | キー | 動作 |
 | --- | --- |
@@ -126,17 +137,19 @@ purrmit は起動したシェルの環境変数をそのまま引き継ぎ、`lo
 | `n` | 選んだ待ちリクエストを拒否する |
 | `r` | 理由を 1 行入力して拒否する |
 | `q` | エージェントへ質問を 1 行で返す。コマンドは実行せず、このリクエストは終了する |
-| `Ctrl+C` | 実行中一覧で選んだコマンドに SIGINT を送る。`local` ではプロセスグループに送り、SSH ターゲットでは接続を切る。コンソールは閉じない |
-| `Esc` | コンソールを閉じる。待ちリクエストはデーモンに残り、時間切れで自動拒否される |
+| `Ctrl+C` | 実行中一覧で選んだコマンドに SIGINT を送る。`local` ではプロセスグループに送り、SSH ターゲットでは接続を切る。TUI は閉じない |
+| `Esc` | `purrmit` を終了する。待ちリクエストや実行中のコマンドがあるときは確認を表示する |
 | `?` | キー操作の説明を表示する |
 
 `q` で質問を返すと、エージェントはその質問に対する回答や、修正した説明を添えて新しいリクエストを送り直します。新しいリクエストにも、改めて説明と認可が必要です。
 
 認可したコマンドは実行中の一覧に移ります。`Ctrl+C` は選んだ実行中コマンドにだけ SIGINT を送ります。SSH ターゲットでは接続を切るだけなので、リモート側のコマンドがすぐに止まるとは限りません。
 
+`Esc` で終了するとき、待ちリクエストや実行中のコマンドがあれば確認を表示します。終了すると待ちリクエストは拒否され、実行中のコマンドには中断（`local` は SIGINT、SSH ターゲットは接続を切る）を送ります。
+
 ## 監査ログ
 
-`~/.local/state/purrmit/audit.jsonl`（0600）に、リクエスト、判断、実行結果を 1 行 1 JSON で記録します。コマンドと説明も含まれるので、秘密情報が入っていないか確認してから共有してください。コマンドの出力本文は記録しません。ログは 10 MiB で 5 世代までローテーションします。
+`$XDG_STATE_HOME/purrmit/audit.jsonl`（未設定なら `~/.local/state/purrmit/audit.jsonl`、0600）に、リクエスト、判断、実行結果を 1 行 1 JSON で記録します。コマンドと説明も含まれるので、秘密情報が入っていないか確認してから共有してください。コマンドの出力本文は記録しません。ログは 10 MiB で 5 世代までローテーションします。
 
 ## 注意
 
