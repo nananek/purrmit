@@ -132,6 +132,7 @@ func startCommand(cmd *exec.Cmd, timeout time.Duration) (Handle, error) {
 		h.timeoutT = time.AfterFunc(timeout, h.onTimeout)
 	}
 
+	readDone := make(chan struct{})
 	go func() {
 		var readers sync.WaitGroup
 		readers.Add(2)
@@ -143,9 +144,21 @@ func startCommand(cmd *exec.Cmd, timeout time.Duration) (Handle, error) {
 			defer readers.Done()
 			readPipe(errR, StreamStderr, h.out)
 		}()
-
-		waitErr := cmd.Wait()
 		readers.Wait()
+		close(readDone)
+	}()
+
+	go func() {
+		waitErr := cmd.Wait()
+		// Wait briefly for buffered output, then stop waiting for pipes that may
+		// still be held open by a descendant that escaped the process group.
+		select {
+		case <-readDone:
+		case <-time.After(250 * time.Millisecond):
+			_ = outR.Close()
+			_ = errR.Close()
+			<-readDone
+		}
 		_ = outR.Close()
 		_ = errR.Close()
 

@@ -207,6 +207,25 @@ func TestLocalInterruptSIGINTAndSIGKILL(t *testing.T) {
 	}
 }
 
+func TestLocalEscapedDescendantDoesNotBlockCompletion(t *testing.T) {
+	h, err := NewRunner().Start(localSpec(t, `setsid sleep 2 &`, 5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for range h.Output() {
+		}
+	}()
+	select {
+	case <-h.Done():
+	case <-time.After(900 * time.Millisecond):
+		t.Fatal("command completion stayed blocked by a descendant holding the output pipe")
+	}
+	if h.Result().TimedOut {
+		t.Fatal("command unexpectedly timed out")
+	}
+}
+
 func TestSSHRunnerUsesFakeSSH(t *testing.T) {
 	binDir := t.TempDir()
 	argsFile := filepath.Join(t.TempDir(), "args.txt")
