@@ -630,7 +630,7 @@ func TestModelHelpOverlayAndErrors(t *testing.T) {
 	}
 	s := m.Render(80, 24)
 	text := screenText(s)
-	for _, want := range []string{"purrmit キー操作", "PgUp/PgDn", "SIGKILL", "このキー操作の説明"} {
+	for _, want := range []string{"purrmit 操作", "PgUp/PgDn", "SIGKILL", "この操作の説明", "マウス", "ホイール", "ボタン"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("help missing %q:\n%s", want, text)
 		}
@@ -654,8 +654,16 @@ func TestModelHelpOverlayAndErrors(t *testing.T) {
 		t.Fatalf("status = %q", m.status)
 	}
 
-	if StringWidth(compactHelpText()) > 78 {
-		t.Fatalf("compact help too wide for 80 columns: %d (%q)", StringWidth(compactHelpText()), compactHelpText())
+	// The bottom button line must fit in 80 columns in every mode.
+	for _, mode := range []mode{modeNormal, modeInputReason, modeInputQuestion, modeConfirmKill, modeConfirmExit} {
+		for _, tab := range []Tab{TabPending, TabRunning} {
+			m.mode = mode
+			m.active = tab
+			m.status = ""
+			if StringWidth(m.helpLineText()) > 78 {
+				t.Fatalf("help line too wide for 80 columns (mode=%v tab=%v): %d (%q)", mode, tab, StringWidth(m.helpLineText()), m.helpLineText())
+			}
+		}
 	}
 }
 
@@ -709,5 +717,11 @@ func TestLeaveTerminalRestores(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "\x1b[?1049l") || !strings.Contains(buf.String(), "\x1b[?25h") {
 		t.Fatalf("cleanup sequence missing alternate screen/cursor restore: %q", buf.String())
+	}
+	if !strings.Contains(enterScreenSeq, "\x1b[?1000h") || !strings.Contains(enterScreenSeq, "\x1b[?1006h") {
+		t.Fatalf("enter sequence does not enable mouse reporting: %q", enterScreenSeq)
+	}
+	if !strings.Contains(buf.String(), "\x1b[?1006l") || !strings.Contains(buf.String(), "\x1b[?1000l") {
+		t.Fatalf("cleanup sequence does not disable mouse reporting: %q", buf.String())
 	}
 }

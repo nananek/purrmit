@@ -47,6 +47,7 @@ type fakeHandle struct {
 	signals []executor.Signal
 	intErr  error
 	onInt   func(Signal)
+	snap    executor.OutputSnapshot
 }
 
 func newFakeHandle() *fakeHandle {
@@ -57,7 +58,12 @@ func newFakeHandle() *fakeHandle {
 }
 
 func (h *fakeHandle) Output() <-chan executor.OutputEvent { return h.out }
-func (h *fakeHandle) Done() <-chan struct{}               { return h.done }
+func (h *fakeHandle) OutputSnapshot() executor.OutputSnapshot {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.snap
+}
+func (h *fakeHandle) Done() <-chan struct{} { return h.done }
 func (h *fakeHandle) Result() executor.Result {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -623,4 +629,41 @@ func TestShutdownDeniesPendingAndSignalsRunning(t *testing.T) {
 	if len(interrupts) < 2 || interrupts[0] != "SIGINT" || interrupts[1] != "SIGKILL" {
 		t.Fatalf("interrupt audit = %v", interrupts)
 	}
+}
+
+func TestRunningEntryCarriesOutputSnapshot(t *testing.T) {
+	clock := newFakeClock()
+	handle := newFakeHandle()
+	handle.snap = executor.OutputSnapshot{
+		Events: []executor.OutputEvent{
+			{Stream: executor.StreamStdout, Data: []byte("hello\n")},
+			{Stream: executor.StreamStderr, Data: []byte("oops\n")},
+		},
+		DroppedBytes: 123,
+	}
+	q, _, _ := newQueueForTest(t, clock, func(Submission) (executor.Handle, error) {
+		return handle, nil
+	})
+	pending, err := q.Submit(testSubmission("id1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := q.Pending(); len(got) != 1 || len(got[0].Output) != 0 {
+		t.Fatalf("pending entry should not carry output: %+v", got)
+	}
+	if err := q.Decide("id1", DecisionAllow, ""); err != nil {
+		t.Fatal(err)
+	}
+	<-pending.Outcome
+	running := q.Running()
+	if len(running) != 1 {
+		t.Fatalf("running = %+v", running)
+	}
+	if len(running[0].Output) != 2 || string(running[0].Output[0].Data) != "hello\n" ||
+		running[0].Output[1].Stream != executor.StreamStderr ||
+		running[0].OutputDroppedBytes != 123 {
+		t.Fatalf("running output = %+v dropped=%d", running[0].Output, running[0].OutputDroppedBytes)
+	}
+	handle.finish(0, false)
+	waitFor(t, time.Second, func() bool { return len(q.Running()) == 0 })
 }

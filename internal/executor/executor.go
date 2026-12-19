@@ -44,6 +44,19 @@ type OutputEvent struct {
 	Data   []byte
 }
 
+// MaxRetainedOutputBytes bounds how much of a running command's output
+// is kept for display in the approval console. Only the tail is kept:
+// the point is to see what the command is doing now before deciding
+// whether to interrupt it. The full output still streams to the agent.
+const MaxRetainedOutputBytes = 64 * 1024
+
+// OutputSnapshot is the retained tail of a command's output, in the
+// order it was read, plus how many earlier bytes were dropped.
+type OutputSnapshot struct {
+	Events       []OutputEvent
+	DroppedBytes int64
+}
+
 type Result struct {
 	Code      int
 	TimedOut  bool
@@ -54,6 +67,10 @@ type Result struct {
 
 type Handle interface {
 	Output() <-chan OutputEvent
+	// OutputSnapshot returns the retained tail of the output so far.
+	// It is safe to call while the command is running and does not
+	// consume anything from Output.
+	OutputSnapshot() OutputSnapshot
 	Done() <-chan struct{}
 	Result() Result
 	Interrupt(sig Signal) error
@@ -92,6 +109,11 @@ type processHandle struct {
 	result   Result
 	killT    *time.Timer
 	timeoutT *time.Timer
+
+	outMu     sync.Mutex
+	tail      []OutputEvent
+	tailBytes int
+	dropped   int64
 }
 
 func startCommand(cmd *exec.Cmd, timeout time.Duration) (Handle, error) {
@@ -138,11 +160,11 @@ func startCommand(cmd *exec.Cmd, timeout time.Duration) (Handle, error) {
 		readers.Add(2)
 		go func() {
 			defer readers.Done()
-			readPipe(outR, StreamStdout, h.out)
+			readPipe(outR, StreamStdout, h.out, h.recordOutput)
 		}()
 		go func() {
 			defer readers.Done()
-			readPipe(errR, StreamStderr, h.out)
+			readPipe(errR, StreamStderr, h.out, h.recordOutput)
 		}()
 		readers.Wait()
 		close(readDone)
@@ -200,19 +222,59 @@ func startCommand(cmd *exec.Cmd, timeout time.Duration) (Handle, error) {
 	return h, nil
 }
 
-func readPipe(r *os.File, stream Stream, out chan<- OutputEvent) {
+func readPipe(r *os.File, stream Stream, out chan<- OutputEvent, record func(OutputEvent)) {
 	buf := make([]byte, 32*1024)
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
 			data := make([]byte, n)
 			copy(data, buf[:n])
-			out <- OutputEvent{Stream: stream, Data: data}
+			ev := OutputEvent{Stream: stream, Data: data}
+			// Record before forwarding, so the console can show the
+			// output even while forwarding to the agent is blocked.
+			record(ev)
+			out <- ev
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+func (h *processHandle) recordOutput(ev OutputEvent) {
+	h.outMu.Lock()
+	defer h.outMu.Unlock()
+	data := append([]byte(nil), ev.Data...)
+	h.tail = append(h.tail, OutputEvent{Stream: ev.Stream, Data: data})
+	h.tailBytes += len(data)
+	for h.tailBytes > MaxRetainedOutputBytes && len(h.tail) > 0 {
+		excess := h.tailBytes - MaxRetainedOutputBytes
+		first := &h.tail[0]
+		if len(first.Data) <= excess {
+			h.dropped += int64(len(first.Data))
+			h.tailBytes -= len(first.Data)
+			h.tail = h.tail[1:]
+			continue
+		}
+		first.Data = first.Data[excess:]
+		h.dropped += int64(excess)
+		h.tailBytes -= excess
+	}
+	// Do not let the backing array grow without bound as events are
+	// dropped from the front.
+	if cap(h.tail) > 1024 && len(h.tail) < cap(h.tail)/4 {
+		h.tail = append([]OutputEvent(nil), h.tail...)
+	}
+}
+
+func (h *processHandle) OutputSnapshot() OutputSnapshot {
+	h.outMu.Lock()
+	defer h.outMu.Unlock()
+	events := make([]OutputEvent, len(h.tail))
+	for i, ev := range h.tail {
+		events[i] = OutputEvent{Stream: ev.Stream, Data: append([]byte(nil), ev.Data...)}
+	}
+	return OutputSnapshot{Events: events, DroppedBytes: h.dropped}
 }
 
 func (h *processHandle) Output() <-chan OutputEvent { return h.out }
