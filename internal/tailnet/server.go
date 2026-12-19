@@ -6,7 +6,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"time"
 
 	"tailscale.com/tsnet"
 )
@@ -25,6 +27,7 @@ type Server struct {
 	listener net.Listener
 	verifier Verifier
 	dir      string
+	dnsName  string
 	mu       sync.Mutex
 	closed   bool
 }
@@ -69,13 +72,20 @@ func Start(ctx context.Context, cfg ServerConfig) (*Server, error) {
 		return nil, fmt.Errorf("local tailscale client: %w", err)
 	}
 	v := &WhoIsVerifier{Client: lc, AllowedTags: cfg.AllowedTags}
+	dnsName := strings.TrimSuffix(cfg.Hostname, ".")
+	statusCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	if st, err := lc.Status(statusCtx); err == nil && st.Self != nil && st.Self.DNSName != "" {
+		dnsName = strings.TrimSuffix(st.Self.DNSName, ".")
+	}
 	cleanup = false
-	return &Server{ts: ts, listener: ln, verifier: v, dir: dir}, nil
+	return &Server{ts: ts, listener: ln, verifier: v, dir: dir, dnsName: dnsName}, nil
 }
 
 func (s *Server) Listener() net.Listener { return s.listener }
 func (s *Server) Verifier() Verifier     { return s.verifier }
 func (s *Server) StateDir() string       { return s.dir }
+func (s *Server) DNSName() string        { return s.dnsName }
 
 func (s *Server) Close() error {
 	s.mu.Lock()

@@ -2,6 +2,7 @@ package console
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -56,9 +57,50 @@ const (
 	modeHelp
 )
 
+type ConnectionInfo struct {
+	ExecutionHost string
+	SSHHostname   string
+	SSHUser       string
+	SSHPort       int
+	LocalCwd      string
+	HomeDir       string
+}
+
+func (c ConnectionInfo) hasInfo() bool {
+	return c.ExecutionHost != "" || (c.SSHHostname != "" && c.SSHPort > 0)
+}
+
+func (c ConnectionInfo) sshTarget() string {
+	if c.SSHUser != "" {
+		return c.SSHUser + "@" + c.SSHHostname
+	}
+	return c.SSHHostname
+}
+
+func (c ConnectionInfo) sshCommand() string {
+	return fmt.Sprintf("ssh -T -p %d %s request", c.SSHPort, c.sshTarget())
+}
+
+func abbreviateHome(path, home string) string {
+	if path == "" || home == "" {
+		return path
+	}
+	cleanPath := filepath.Clean(path)
+	cleanHome := filepath.Clean(home)
+	if cleanPath == cleanHome {
+		return "~"
+	}
+	prefix := cleanHome + string(filepath.Separator)
+	if strings.HasPrefix(cleanPath, prefix) {
+		return "~/" + strings.TrimPrefix(cleanPath, prefix)
+	}
+	return path
+}
+
 type Model struct {
 	ctrl      Controller
 	now       func() time.Time
+	conn      ConnectionInfo
 	pending   []approval.Entry
 	running   []approval.Entry
 	active    Tab
@@ -87,6 +129,8 @@ func NewModel(ctrl Controller, now func() time.Time) *Model {
 		height:   24,
 	}
 }
+
+func (m *Model) SetConnection(info ConnectionInfo) { m.conn = info }
 
 func (m *Model) Quit() bool { return m.quit }
 
@@ -432,7 +476,7 @@ func (m *Model) scrollSelected(delta int) {
 	if w < 80 || h < 24 {
 		return
 	}
-	l := layoutFor(w, h)
+	l := layoutForTop(w, h, m.topRows())
 	running := m.active == TabRunning
 	rows := buildDetailRows(e, running, m.now(), w-2, len(m.pending))
 	maxOff := len(rows) - l.contentH
@@ -463,7 +507,7 @@ func (m *Model) dims() (int, int) {
 
 func (m *Model) pageHeight() int {
 	_, h := m.dims()
-	l := layoutFor(80, h)
+	l := layoutForTop(80, h, m.topRows())
 	if l.contentH < 1 {
 		return 1
 	}
@@ -472,6 +516,8 @@ func (m *Model) pageHeight() int {
 
 type layout struct {
 	w, h       int
+	tabY       int
+	listTop    int
 	listRows   int
 	sepY       int
 	detailTop  int
@@ -482,6 +528,10 @@ type layout struct {
 }
 
 func layoutFor(w, h int) layout {
+	return layoutForTop(w, h, 0)
+}
+
+func layoutForTop(w, h, topRows int) layout {
 	listRows := h/4 - 1
 	if listRows < 2 {
 		listRows = 2
@@ -489,7 +539,9 @@ func layoutFor(w, h int) layout {
 	if listRows > 8 {
 		listRows = 8
 	}
-	sepY := 1 + listRows
+	tabY := topRows
+	listTop := tabY + 1
+	sepY := listTop + listRows
 	detailTop := sepY + 1
 	statusY := h - 2
 	helpY := h - 1
@@ -500,6 +552,8 @@ func layoutFor(w, h int) layout {
 	}
 	return layout{
 		w: w, h: h,
+		tabY:       tabY,
+		listTop:    listTop,
 		listRows:   listRows,
 		sepY:       sepY,
 		detailTop:  detailTop,
@@ -508,6 +562,13 @@ func layoutFor(w, h int) layout {
 		statusY:    statusY,
 		helpY:      helpY,
 	}
+}
+
+func (m *Model) topRows() int {
+	if m.conn.hasInfo() {
+		return 2
+	}
+	return 0
 }
 
 func (m *Model) Render(w, h int) *Screen {
@@ -530,8 +591,9 @@ func (m *Model) Render(w, h int) *Screen {
 		return s
 	}
 
-	l := layoutFor(w, h)
-	m.drawHeader(s, w)
+	l := layoutForTop(w, h, m.topRows())
+	m.drawConnection(s, w)
+	m.drawHeader(s, l, w)
 	m.drawList(s, l)
 	for x := 0; x < w; x++ {
 		s.Put(x, l.sepY, "─", AttrNormal, 1)
@@ -567,20 +629,38 @@ func drawTooSmall(s *Screen, w, h int) {
 	}
 }
 
-func (m *Model) drawHeader(s *Screen, w int) {
+func (m *Model) drawConnection(s *Screen, w int) {
+	if !m.conn.hasInfo() {
+		return
+	}
+	innerW := w - 2
+	if innerW < 1 {
+		innerW = 1
+	}
+	cwd := abbreviateHome(m.conn.LocalCwd, m.conn.HomeDir)
+	line1 := "hostname: " + m.conn.ExecutionHost
+	if cwd != "" {
+		line1 += "  cwd: " + cwd
+	}
+	line2 := "ssh: " + m.conn.sshCommand()
+	s.Put(1, 0, TruncateToWidth(Sanitize(line1), innerW), AttrNormal, innerW)
+	s.Put(1, 1, TruncateToWidth(Sanitize(line2), innerW), AttrNormal, innerW)
+}
+
+func (m *Model) drawHeader(s *Screen, l layout, w int) {
 	pending := fmt.Sprintf("[待ち (%d)]", len(m.pending))
 	running := fmt.Sprintf("[実行中 (%d)]", len(m.running))
 	x := 1
 	if m.active == TabPending {
-		x += s.Put(x, 0, pending, AttrBold|AttrReverse, w-x)
+		x += s.Put(x, l.tabY, pending, AttrBold|AttrReverse, w-x)
 	} else {
-		x += s.Put(x, 0, pending, AttrNormal, w-x)
+		x += s.Put(x, l.tabY, pending, AttrNormal, w-x)
 	}
 	x++
 	if m.active == TabRunning {
-		s.Put(x, 0, running, AttrBold|AttrReverse, w-x)
+		s.Put(x, l.tabY, running, AttrBold|AttrReverse, w-x)
 	} else {
-		s.Put(x, 0, running, AttrNormal, w-x)
+		s.Put(x, l.tabY, running, AttrNormal, w-x)
 	}
 }
 
@@ -591,7 +671,7 @@ func (m *Model) drawList(s *Screen, l layout) {
 		if m.active == TabRunning {
 			msg = "  (実行中のコマンドはありません)"
 		}
-		s.Put(0, 1, msg, AttrNormal, l.w)
+		s.Put(0, l.listTop, msg, AttrNormal, l.w)
 		return
 	}
 	idx := m.selectedIndex(m.active)
@@ -608,7 +688,7 @@ func (m *Model) drawList(s *Screen, l layout) {
 			break
 		}
 		e := list[i]
-		y := 1 + row
+		y := l.listTop + row
 		text := m.listRowText(e, i == idx)
 		attr := AttrNormal
 		if i == idx {

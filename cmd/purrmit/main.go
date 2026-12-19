@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"os/user"
 	"path/filepath"
+	"sort"
 	"syscall"
 	"time"
 
@@ -192,7 +194,7 @@ func run(args []string) error {
 		serveErrCh <- err
 	}()
 
-	consoleErr := console.Run(ctx, queue)
+	consoleErr := console.RunWithConnection(ctx, queue, connectionInfoFor(cfg, tn.DNSName()))
 	cancel()
 	queue.Shutdown(5 * time.Second)
 	_ = sshSrv.Close()
@@ -211,4 +213,49 @@ func run(args []string) error {
 		return fmt.Errorf("SSH サーバー: %w", serveErr)
 	}
 	return nil
+}
+
+func connectionInfoFor(cfg *config.Config, hostname string) console.ConnectionInfo {
+	home, _ := os.UserHomeDir()
+	var localNames []string
+	for name, target := range cfg.Targets {
+		if target.Type == "local" {
+			localNames = append(localNames, name)
+		}
+	}
+	sort.Strings(localNames)
+	cwd := ""
+	if len(localNames) > 0 {
+		name := localNames[0]
+		if _, ok := cfg.Targets["local"]; ok && cfg.Targets["local"].Type == "local" {
+			name = "local"
+		}
+		if resolved, err := executor.ResolveLocalCwd(cfg.Targets[name], ""); err == nil {
+			cwd = resolved
+		}
+	}
+	return console.ConnectionInfo{
+		ExecutionHost: executionHostLabel(),
+		SSHHostname:   hostname,
+		SSHUser:       cfg.SSHUser,
+		SSHPort:       cfg.Tailscale.ListenPort,
+		LocalCwd:      cwd,
+		HomeDir:       home,
+	}
+}
+
+func executionHostLabel() string {
+	username := ""
+	if u, err := user.Current(); err == nil {
+		username = u.Username
+	}
+	hostname, _ := os.Hostname()
+	switch {
+	case username == "":
+		return hostname
+	case hostname == "":
+		return username
+	default:
+		return username + "@" + hostname
+	}
 }

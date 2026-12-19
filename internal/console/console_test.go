@@ -354,6 +354,53 @@ func TestModelScrollsLongCommandToEnd(t *testing.T) {
 	}
 }
 
+func TestModelShowsConnectionInfoAtTop(t *testing.T) {
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.SetConnection(ConnectionInfo{
+		ExecutionHost: "kts_sz@ayaka",
+		SSHHostname:   "purrmit.tail2c8c7.ts.net",
+		SSHUser:       "agent",
+		SSHPort:       22,
+		LocalCwd:      "/home/kts_sz/repos/purrmit",
+		HomeDir:       "/home/kts_sz",
+	})
+	m.Refresh()
+	s := m.Render(80, 24)
+	if row := screenRow(s, 0); !strings.Contains(row, "hostname: kts_sz@ayaka") || !strings.Contains(row, "cwd: ~/repos/purrmit") {
+		t.Fatalf("connection row 0 = %q", row)
+	}
+	if row := screenRow(s, 1); !strings.Contains(row, "ssh: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net request") {
+		t.Fatalf("connection row 1 = %q", row)
+	}
+	if row := screenRow(s, 2); !strings.Contains(row, "[待ち (1)]") {
+		t.Fatalf("tab row = %q", row)
+	}
+	if row := screenRow(s, 3); !strings.Contains(row, "p1") {
+		t.Fatalf("list row = %q", row)
+	}
+	for y := 0; y < 24; y++ {
+		if StringWidth(screenRow(s, y)) > 80 {
+			t.Fatalf("row %d exceeds width", y)
+		}
+	}
+
+	// $HOME itself is abbreviated to "~".
+	m.SetConnection(ConnectionInfo{
+		ExecutionHost: "kts_sz@ayaka",
+		SSHHostname:   "purrmit.tail2c8c7.ts.net",
+		SSHUser:       "agent",
+		SSHPort:       22,
+		LocalCwd:      "/home/kts_sz",
+		HomeDir:       "/home/kts_sz",
+	})
+	m.Refresh()
+	s = m.Render(80, 24)
+	if row := screenRow(s, 0); !strings.Contains(row, "cwd: ~") || strings.Contains(row, "/home/kts_sz") {
+		t.Fatalf("home cwd row = %q", row)
+	}
+}
+
 func TestModelSmallTerminalMessage(t *testing.T) {
 	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
 	m := NewModel(ctrl, fixedNow)

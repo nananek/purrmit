@@ -171,6 +171,12 @@ func leaveTerminal(out io.Writer, restore func()) {
 
 // Run runs the full-screen approval console until quit or ctx cancellation.
 func Run(ctx context.Context, ctrl Controller) error {
+	return RunWithConnection(ctx, ctrl, ConnectionInfo{})
+}
+
+// RunWithConnection runs the approval console and shows the SSH connection
+// information at the top of the screen.
+func RunWithConnection(ctx context.Context, ctrl Controller, info ConnectionInfo) error {
 	inFd := int(os.Stdin.Fd())
 	outFd := int(os.Stdout.Fd())
 	if !term.IsTerminal(inFd) || !term.IsTerminal(outFd) {
@@ -208,6 +214,7 @@ func Run(ctx context.Context, ctrl Controller) error {
 	}
 	w, h := size()
 	model := NewModel(ctrl, time.Now)
+	model.SetConnection(info)
 	parser := &KeyParser{}
 	bytesCh := make(chan []byte, 8)
 	go func() {
