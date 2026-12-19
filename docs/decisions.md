@@ -1,6 +1,6 @@
 # 技術選定と設計判断
 
-日付: 2026-12-19
+日付: 2026-12-19（Tailscale 接続を tsnet 内蔵に更新）
 
 ## 認可モデル
 
@@ -10,16 +10,28 @@
 
 ## 言語と配布
 
-- **採用: Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリ**。SSH サーバー、承認キュー、ローカル TUI、Unix socket、プロセス実行を 1 バイナリで扱える。既存の quagent / quampscale と同じ言語・ビルド規約にそろえる。
+- **採用: Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリ**。tsnet による Tailscale ノード、SSH サーバー、承認キュー、ローカル TUI、Unix socket、プロセス実行を 1 バイナリで扱える。既存の quagent / quampscale と同じ言語・ビルド規約にそろえる。
 - **却下: Rust**。単一バイナリとメモリ安全性は得られるが、この規模ではビルド環境と依存管理の手間が増える。
 - **却下: C / C++、動的言語**。SSH と JSON の扱いが重くなる、または実行環境の準備が増える。
 - **採用: コンテナ化せず、systemd user unit でゲートウェイ上に常駐**。ローカル端末の TUI、`$XDG_RUNTIME_DIR` の Unix socket、`~/.ssh/config` と ssh-agent の利用が必要で、コンテナ化しても隔離上の利点がない。認可後のコマンドは最終的にユーザー権限で本番サーバーへ届く。
 - **却下: distroless コンテナ**。端末と ssh-agent・ssh config の受け渡しが複雑になるだけで、守るべき境界が増えない。バイナリは静的リンクで配布する。
 
+## Tailscale 接続（tsnet 内蔵）
+
+- **採用: `tailscale.com/tsnet` をバイナリに組み込み、purrmit 自身が Tailscale ノードになる**。ホストの tailscaled、TUN、root 権限、ホスト側の待ち受けポートは使わない。auth key はタグ付きのものを 0600 のファイルから読み、`state_dir` にノード状態を保存する。初回参加後は auth key ファイルを削除できる。
+- **採用: 接続元の検証に WhoIs を使う**。TCP 接続の受け入れ時に `LocalClient().WhoIs` でノード情報を引き、`allowed_tags`（例: `tag:muse-agent`）に一致しなければ閉じる。そのうえで SSH 公開鍵認証を行い、Tailscale と SSH の二重にする。
+- **採用: `listen_port` は tsnet の仮想ポート（既定 443）**。ホストの特権ポートや既存 sshd と競合せず、ホストのインターフェースには待ち受けを開かない。ACL の宛先ポートと一致させる。
+- **採用: 状態があれば auth key なしで起動し、状態も鍵も無ければ fail closed で終了する**。対話的な認証 URL には頼らず、systemd の再起動で復旧を待つ。誤った権限（0600/0400 以外）の auth key ファイルは拒否する。
+- **却下: ホストの tailscaled が作る Tailscale IP に bind する**。ホストの Tailscale 設定と待ち受けポート、特権ポートの扱いに依存するため。
+- **却下: userspace tailscaled を子プロセスとして起動し `tailscale serve` で中継する**。quagent remote と同じ方式で root は不要だが、`tailscale` / `tailscaled` バイナリと `serve` の設定が別に必要になる。tsnet なら同じことをプロセス内で完結できる。
+- **却下: Alpine VM に tailscale と purrmit を一式入れる（quampscale 方式）**。VM の tailscaled を authkey で参加させることはできるが、認可コンソールをホスト端末へ出す vsock ブリッジと、SSH 先で使う鍵・ssh-agent・config の受け渡しが別途必要になる。v1 はホスト上の単一バイナリを優先し、VM は同じバイナリを動かす選択肢として残す。
+- **却下: Alpine VM を Tailscale 入口だけに使う**。VM とホストの 2 プロセス構成になり、vsock 中継が増える。tsnet なら入口もプロセス内で完結する。
+- **却下: tsnet の `ListenSSH`（Tailscale SSH 認証）**。既存の tailnet は Tailscale SSH を有効にしておらず、`authorized_keys_file` で鍵を管理する方針を保つため、通常の `Listen` + `x/crypto/ssh` + WhoIs を使う。
+
 ## SSH 入口
 
-- **採用: Go（`golang.org/x/crypto/ssh`）で専用の SSH サーバーを実装し、Tailscale IP の設定ポート（443 推奨、22 も可）にだけバインドする**。公開鍵認証、ユーザー名固定、exec の固定文字列 `request` + 標準入力 JSON のみ受け付け、応答は NDJSON。シェル、PTY、サブシステム、各種転送は拒否する。1 接続 1 リクエストで閉じる。
-- 理由: Tailscale ACL で通るポートをそのまま使え、Muse 側は SSH クライアントだけで済む。exec の引数にシェルが介在しないため、解釈の曖昧さを作らずに済む。
+- **採用: 専用の SSH サーバーを `golang.org/x/crypto/ssh` で実装する**。tsnet リスナーの上で待ち受け、公開鍵認証、ユーザー名固定、exec の固定文字列 `request` + 標準入力 JSON のみ受け付け、応答は NDJSON。シェル、PTY、サブシステム、各種転送は拒否する。1 接続 1 リクエストで閉じる。
+- 理由: exec の引数にシェルが介在しないため、解釈の曖昧さを作らずに済む。tsnet の接続元検証と組み合わせて、Muse 側は SSH クライアントだけで済む。
 - **却下: MCP over HTTPS**。Muse 側が MCP クライアントである必要があり、既存の SSH 接続だけで完結しない。
 - **却下: HTTP JSON API + 専用 CLI**。Muse 側に専用クライアントの導入が必要になり、入口が増える。
 - **却下（v1 では）: OpenSSH の `authorized_keys` 強制コマンドを使う方式**。ゲートウェイでは sshd の設定とアカウント管理が増え、専用 SSH サーバーのほうが受け付ける操作を厳密に絞れる。各ホスト常駐型のときの候補として残す。
@@ -31,25 +43,27 @@
 - **採用: cwd が指定された SSH 実行では `cd -- <単一引用符でエスケープした cwd> && <command>` をリモートコマンドとして組み立て、認可画面にその全文を出す**。認可した文字列と実行される文字列を一致させるため。
 - **却下: Go の SSH クライアントで `~/.ssh/config` を再実装する**。ProxyJump、Include、証明書、エージェントなどの互換性を保つのが重い。システムの `ssh` に任せる。
 - **却下: サンドボックス（bwrap など）の強制**。本番サーバーでも実行ユーザーの権限で動かす要件があり、隔離ではなく認可を境界にする。必要なら将来ターゲットごとの任意設定として追加する。
+- **却下（v1 では）: tailnet 経由の SSH ターゲット**。v1 の SSH 実行はホストの通常のネットワークを使う。tailnet 経由でしか届かないホストは、将来 `tsnet.Dial` を使う executor で対応する。
 
 ## 認可 UI
 
-- **採用: ローカル端末の TUI（`purrmit console`）と Unix socket（0600）**。説明、依頼元、ターゲット、cwd、実行されるコマンド全文を表示し、`y` で認可、`n` で拒否、`r` で理由付き拒否を行う。既定 600 秒の時間切れで自動拒否する。
+- **採用: ローカル端末の TUI（`purrmit console`）と Unix socket（0600）**。説明、依頼元（Tailscale ノード名・タグ・IP・公開鍵指紋）、ターゲット、cwd、実行されるコマンド全文を表示し、`y` で認可、`n` で拒否、`r` で理由付き拒否を行う。既定 600 秒の時間切れで自動拒否する。
 - **採用: 通知は設定したコマンド配列（例: `notify-send`）をシェルを介さず直接実行する**。通知にはコマンドや説明を含めない。失敗しても認可処理は止めない。
-- **却下: スマートフォン認可を v1 に入れる**。ローカル端末だけで完結する最小構成を先に作る。将来の拡張点として、Tailscale 経由の HTTPS ページと WebAuthn（パスキー）を設計に残す。OIDC CIBA は IdP の準備が前提になるため、代替として言及するにとどめる。
+- **却下: スマートフォン認可を v1 に入れる**。ローカル端末だけで完結する最小構成を先に作る。将来の拡張点として、tsnet の TLS リスナーによる HTTPS ページと WebAuthn（パスキー）を設計に残す。OIDC CIBA は IdP の準備が前提になるため、代替として言及するにとどめる。
 - **却下: CLI のみ・通知のみの認可**。コマンド全文と説明を誤認なく確認するには、スクロールと制御文字の無害化を備えた TUI が必要と判断した。
 - **採用: 認可の判断はリクエスト ID のみを送り、デーモンは不変スナップショットを実行する**。コンソールからコマンドを差し替えられないようにし、TOCTOU を防ぐ。
 
 ## 設定と依存
 
 - **採用: 設定ファイルは JSON（`~/.config/purrmit/config.json`）で、`encoding/json` の `DisallowUnknownFields` を使う**。設定用の追加依存を入れず、未知のフィールドを拒否できる。
-- **採用: 依存は標準ライブラリ、`golang.org/x/crypto/ssh`、`golang.org/x/term` のみ**。バージョンは `go.mod` と `go.sum` で固定する。TUI フレームワークと YAML パーサーは入れない。
+- **採用: 依存は標準ライブラリ、`tailscale.com/tsnet`、`golang.org/x/crypto/ssh`、`golang.org/x/term` のみ**。バージョンは `go.mod` と `go.sum` で固定する。tsnet は依存が多くバイナリサイズも増えるが、ホストの tailscaled や外部バイナリを不要にするために受け入れる。TUI フレームワークと YAML パーサーは入れない。
 - 外部コマンドは `sh`、`ssh`、任意の通知コマンドだけを引数配列で直接起動する。
-- **採用: 状態は `~/.local/state/purrmit`（0700）に置き、ホスト鍵と監査ログを 0600 にする**。認可ソケットは `$XDG_RUNTIME_DIR/purrmit/console.sock`（0600）に置く。
+- **採用: 状態は `~/.local/state/purrmit`（0700）に置き、ホスト鍵と監査ログを 0600 にする**。tsnet のノード状態は `~/.local/state/purrmit/tsnet`（0700）に置き、秘密として扱う。認可ソケットは `$XDG_RUNTIME_DIR/purrmit/console.sock`（0600）に置く。
+- **採用: auth key は 0600/0400 のファイル（既定 `~/.config/purrmit/tailscale-authkey`）から読み、メモリ以外に置かない**。引数・環境変数・設定 JSON・ログ・監査ログには出さない。初回参加後にファイルを削除できる。
 
 ## テスト方針
 
-- 単体テスト: リクエスト検証、イベントのエンコード、承認状態機械（認可・拒否・時間切れ・切断の競合、単回性）、cwd のエスケープ、設定検証、制御文字の無害化。
-- 結合テスト: ループバックの一時ポートで in-process の SSH クライアントを使い、公開鍵認証、シェル・PTY の拒否、1 接続 1 リクエスト、認可後のストリーム、拒否時に実行されないことを確かめる。
+- 単体テスト: リクエスト検証、イベントのエンコード、承認状態機械（認可・拒否・時間切れ・切断の競合、単回性）、cwd のエスケープ、設定検証（`tailscale` 設定、auth key ファイルの権限）、WhoIs 結果のタグ照合（偽の検証器）、制御文字の無害化。
+- 結合テスト: ループバックの一時ポートで in-process の SSH クライアントを使い、公開鍵認証、シェル・PTY の拒否、1 接続 1 リクエスト、認可後のストリーム、拒否時に実行されないことを確かめる。リスナーとピア検証はインターフェースで差し替える。
 - executor の SSH テストは偽の `ssh` 実行ファイルで引数と終了コードを確かめ、本番ホストには接続しない。local のタイムアウトは実プロセスで確かめる。
-- 手動確認: 実機の Tailscale と systemd user unit、通知コマンド、実際の SSH 先での local / ssh 実行。
+- 手動確認: 実機の tailnet でタグ付き auth key による参加、WhoIs のタグ照合、systemd user unit、通知コマンド、実際の SSH 先での local / ssh 実行。

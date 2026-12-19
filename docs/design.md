@@ -6,6 +6,8 @@ purrmit は、クラウドエージェント（Muse など）が Tailscale 越�
 
 認可の単位はコマンド 1 回です。説明のない依頼、拒否した依頼、時間切れの依頼は実行しません。セッション中の自動許可や「今後常に許可」は持ちません。
 
+purrmit は `tailscale.com/tsnet` を組み込み、自分自身で Tailscale ノードを持ちます。ホストの tailscaled や TUN、root 権限には依存せず、初回参加にタグ付きの auth key を使います。
+
 Muse が書く説明は自由文であり、その真偽を purrmit は検証できません。認可画面では説明と実行内容（対象・cwd・実際に実行されるコマンド全文）を分けて表示し、ユーザーがコマンドそのものを確認できるようにします。
 
 ## 用語
@@ -14,6 +16,8 @@ Muse が書く説明は自由文であり、その真偽を purrmit は検証で
 | --- | --- |
 | Muse | Tailscale 上のクラウドエージェント。SSH クライアントとしてゲートウェイへ接続する |
 | ゲートウェイ | purrmit が動くローカルマシン。Muse から見える唯一の SSH 入口 |
+| tsnet | Tailscale のノード機能をプロセス内に組み込むための Go パッケージ（`tailscale.com/tsnet`） |
+| auth key | ゲートウェイを tailnet に初回参加させるためのタグ付き鍵（`tskey-auth-...`） |
 | ターゲット | コマンドの実行先。ゲートウェイ自身（`local`）か、ゲートウェイから SSH で届くホスト |
 | リクエスト | Muse が 1 回の exec で送る「説明 + ターゲット + コマンド」のまとまり |
 | 認可コンソール | ユーザーがリクエストを確認し、認可または拒否するローカル端末の UI |
@@ -22,13 +26,16 @@ Muse が書く説明は自由文であり、その真偽を purrmit は検証で
 ## 全体構成
 
 ```text
-[Muse（クラウド、tailnet）]
-    │ SSH（公開鍵認証、exec "request" + stdin の JSON）
-    │ Tailscale（WireGuard、ACL でエージェントからゲートウェイの SSH ポートだけ許可）
+[Muse（tailnet、tag:muse-agent）]
+    │ SSH over Tailscale（公開鍵認証、exec "request" + stdin の JSON）
     ▼
 [ゲートウェイ: purrmit serve]（systemd user unit）
-    ├─ SSH サーバー（Tailscale IP の設定ポート。443 推奨）
-    │    ・シェル、PTY、サブシステム、転送は受け付けない
+    ├─ tsnet（プロセス内蔵の Tailscale ノード）
+    │    ・ts_authkey（0600 ファイル）で tailnet に参加、状態は state_dir/tsnet
+    │    ・tailnet の仮想ポート（既定 443）で待ち受け。ホストのポートは開けない
+    │    ・LocalClient().WhoIs で接続元タグを allowed_tags と照合
+    ├─ SSH サーバー
+    │    ・公開鍵認証、シェル・PTY・サブシステム・転送は拒否
     │    ・接続ごとに 1 リクエスト
     ├─ 承認キュー・監査ログ（state_dir 0700、ファイル 0600）
     │    ▲ Unix socket 0600（$XDG_RUNTIME_DIR/purrmit/console.sock）
@@ -37,37 +44,57 @@ Muse が書く説明は自由文であり、その真偽を purrmit は検証で
     └─ executor
           ├─ local: /bin/sh -c <command>（ゲートウェイ上、実行ユーザー権限）
           └─ ssh:   ssh -T ... <destination> <remote command>
-                         │ ユーザーの ~/.ssh/config、ssh-agent、known_hosts を使う
+                         │ ホストの通常のネットワーク、~/.ssh/config、ssh-agent、known_hosts
                          ▼
                    [対象ホスト（本番など）]
 ```
 
-ゲートウェイはユーザーのローカルマシンに置き、本番サーバーには purrmit を配備しません。認可後の SSH 実行は、ゲートウェイのユーザーが普段使っている `ssh` の設定と認証をそのまま使います。コマンドはサンドボックスで隔離せず、ローカルならゲートウェイのユーザー権限、SSH 先ならその接続ユーザーの権限で動きます。境界は認可です。
+ゲートウェイはユーザーのローカルマシンに置き、本番サーバーには purrmit を配備しません。tsnet は Muse からゲートウェイへの入口にだけ使い、認可後の SSH 実行はゲートウェイのユーザーが普段使っている `ssh` の設定と認証をそのまま使います。コマンドはサンドボックスで隔離せず、ローカルならゲートウェイのユーザー権限、SSH 先ならその接続ユーザーの権限で動きます。境界は認可です。
+
+## Tailscale 接続（tsnet 内蔵）
+
+`purrmit serve` は `tailscale.com/tsnet` でプロセス内に Tailscale ノードを作ります。ホストの tailscaled、TUN デバイス、root 権限、ホスト側の待ち受けポートは使いません。ホストの通常のネットワークから Tailscale の制御サーバーと DERP へ出られる必要があります。
+
+設定 `tailscale` は次の項目を持ちます。
+
+- **`hostname`**: tailnet 上のノード名。既定は `purrmit`。Muse からは `<hostname>.<tailnet>.ts.net` として解決される。
+- **`auth_key_file`**: タグ付き auth key（`tskey-auth-...`）を 1 行書いたファイル。既定は `~/.config/purrmit/tailscale-authkey`。所有者がユーザーで、パーミッションが 0600 または 0400 でなければ起動を拒否する。読み込んだ鍵はメモリだけに置き、引数・環境変数・設定 JSON・ログ・監査ログには出さない。
+- **`state_dir`**: tsnet のノード状態の保存先。既定は `~/.local/state/purrmit/tsnet`（0700）。ノードの秘密鍵を含むため 0700 を維持し、バックアップから漏えいに注意する。
+- **`tags`**: ノードに広告するタグ（例: `["tag:muse-use"]`）。auth key に付けたタグと、tailnet の `tagOwners` の権限に従う。ACL で Muse からこのタグのノードへ `listen_port` だけを許可する。
+- **`allowed_tags`**: 接続を許可する接続元ノードのタグのリスト。必須で 1 件以上（例: `["tag:muse-agent"]`）。
+- **`listen_port`**: tailnet 上で待ち受けるポート（1〜65535、既定 443）。tsnet のユーザー空間リスナーの仮想ポートなので、ホストの特権ポートや競合の心配はない。ACL の宛先ポートと一致させる。
+
+初回起動では `auth_key_file` を読み、`tsnet.Server` の `Hostname`、`AuthKey`、`Dir`、`AdvertiseTags` に設定して tailnet へ参加し、接続完了を待ってから待ち受けを始める。参加に失敗した場合は起動を失敗させ、systemd の再起動に任せる。
+
+参加に成功するとノード状態が `state_dir` に保存され、次回以降は auth key なしで参加できる（tsnet は状態があれば `AuthKey` を無視する）。`state_dir` にノード状態が無いのに `auth_key_file` も無い場合は、対話的な認証 URL に頼らず起動を失敗させる。初回参加後に auth key ファイルを削除してよいのはこのためで、削除はユーザーが行う。
+
+接続を受け付けたら、`tsnet.Server.LocalClient()` の `WhoIs` に接続元アドレスを渡してノード情報を引く。取得したノードのタグに `allowed_tags` のいずれかが含まれていなければ接続を閉じる。タグの無いユーザー所有ノードは v1 では受け付けない。
 
 ## 処理の流れ
 
-1. Muse が Tailscale 経由でゲートウェイの SSH ポートへ接続し、`authorized_keys_file` に登録された公開鍵で認証する。ユーザー名は設定の `ssh_user` と一致しなければならない。
-2. Muse がセッションを開き、exec のコマンド文字列として `request` を送り、標準入力へ JSON リクエストを 1 件書いて EOF する。標準入力は最大 64 KiB まで読む。
-3. `purrmit serve` はリクエストを検証する。必須項目、説明の非空、既知のターゲット、cwd が絶対パス、timeout の範囲、NUL 文字の不在、JSON の厳密さを見る。不正なら `error` イベントを返し、キューに入れない。
-4. 検証を通ったら 128 bit の乱数からリクエスト ID を作り、不変のスナップショットとして保存して承認キューへ入れ、`pending` イベントを返す。通知コマンドが設定されていれば実行する。
-5. 認可コンソールがリクエストを表示する。ユーザーが認可または拒否を選ぶ。`approval_timeout_sec`（既定 600 秒）以内に応答がなければ自動拒否する。Muse が判断前に切断した場合も取り消す。
-6. 認可された場合だけ、保存済みスナップショットをそのまま executor へ渡して実行を開始し、`approved` イベントを送る。標準出力と標準エラーを `stdout` / `stderr` イベントで流し、終了時に `exit` イベントを返す。
-7. 拒否なら `denied`、時間切れなら `timeout` を返して終了する。コマンドは実行しない。
-8. リクエスト、判断、実行結果を監査ログへ追記する。
+1. Muse が tailnet 経由で `<hostname>.<tailnet>.ts.net:<listen_port>` へ接続する。tsnet が接続を受け付け、WhoIs で接続元ノードのタグが `allowed_tags` に含まれることを確認する。
+2. Muse は SSH 公開鍵認証を受け、`authorized_keys_file` に登録された鍵で認証する。ユーザー名は設定の `ssh_user` と一致しなければならない。
+3. Muse がセッションを開き、exec のコマンド文字列として `request` を送り、標準入力へ JSON リクエストを 1 件書いて EOF する。標準入力は最大 64 KiB まで読む。
+4. `purrmit serve` はリクエストを検証する。必須項目、説明の非空、既知のターゲット、cwd が絶対パス、timeout の範囲、NUL 文字の不在、JSON の厳密さを見る。不正なら `error` イベントを返し、キューに入れない。
+5. 検証を通ったら 128 bit の乱数からリクエスト ID を作り、不変のスナップショットとして保存して承認キューへ入れ、`pending` イベントを返す。通知コマンドが設定されていれば実行する。
+6. 認可コンソールがリクエストを表示する。ユーザーが認可または拒否を選ぶ。`approval_timeout_sec`（既定 600 秒）以内に応答がなければ自動拒否する。Muse が判断前に切断した場合も取り消す。
+7. 認可された場合だけ、保存済みスナップショットをそのまま executor へ渡して実行を開始し、`approved` イベントを送る。標準出力と標準エラーを `stdout` / `stderr` イベントで流し、終了時に `exit` イベントを返す。
+8. 拒否なら `denied`、時間切れなら `timeout` を返して終了する。コマンドは実行しない。
+9. リクエスト、判断、実行結果を監査ログへ追記する。
 
 実行開始後に Muse との接続が切れても、コマンドはそのまま完走させ、出力だけ破棄する。認可済みのコマンドを途中で殺すと、本番環境で中途半端な状態が残るおそれがあるためです。判断前に切断されたリクエストは実行しない。
 
 ## SSH 入口
 
-`purrmit serve` は `golang.org/x/crypto/ssh` で SSH サーバーを実装します。
+SSH サーバーは `golang.org/x/crypto/ssh` で実装し、tsnet のリスナー（`tsnet.Server.Listen("tcp", ":<listen_port>")`）の上で待ち受けます。
 
-- **待ち受け**: 設定 `listen` の `IP:port` にだけバインドする。`0.0.0.0` や `::` などのワイルドカードは設定エラーにする。Tailscale IP を指定し、Tailscale ACL でエージェントのノードからそのポートへの通信だけを許可する。sshd と衝突しにくい 443 番を推奨し、22 番も使える。どちらも特権ポートなので、非 root の systemd user unit から bind するには `net.ipv4.ip_unprivileged_port_start=0` などで許可されている必要がある。許可されていなければ ACL 側で別ポートを許可するか、実行ファイルに `CAP_NET_BIND_SERVICE` を付ける。
-- **認証**: 公開鍵認証のみ。`authorized_keys_file` に OpenSSH 形式で書かれた鍵だけを受け付ける。パスワード認証と keyboard-interactive は無効にする。認証に失敗した接続は切断する。
+- **待ち受け**: tsnet の tailnet 仮想ポートだけを待ち受け、ホストのインターフェースやポートは開かない。接続は tailnet 内のピアからだけ届く。どのピアが到达できるかは Tailscale ACL で、`Muse のタグ → ゲートウェイのタグ:listen_port` だけを許可する。
+- **接続元の検証**: TCP 接続を受け付けた直後に WhoIs でノード情報を引き、タグが `allowed_tags` に含まれなければ閉じる。WhoIs に失敗した接続も閉じる。認可画面と監査ログにはノード名とタグを残す。
+- **認証**: SSH は公開鍵認証のみ。`authorized_keys_file` に OpenSSH 形式で書かれた鍵だけを受け付ける。パスワード認証と keyboard-interactive は無効にする。認証に失敗した接続は切断する。
 - **ユーザー名**: 設定 `ssh_user`（既定 `purrmit`）と一致する接続だけを受け付ける。OS のユーザーアカウントとは対応させない。
 - **ホスト鍵**: 初回起動時に Ed25519 のホスト鍵を `state_dir/host_ed25519_key`（0600）へ生成し、指紋をログに出す。Muse 側は known_hosts に固定する。
 - **許可するリクエスト**: セッションチャネルの exec で、コマンド文字列が完全に `request` と一致するものだけ。シェル（`shell`）、PTY（`pty-req`）、サブシステム（`subsystem`）、X11 転送、ポート転送、agent 転送は拒否する。環境変数の要求も受け付けない。
 - **接続の扱い**: 1 接続につき 1 セッション・1 リクエストまで。応答を終えたら接続を閉じる。認証の待ち時間は 10 秒、認証後にリクエストを受け取るまでの制限時間は 30 秒、同時接続数は `max_connections`（既定 16）まで。
-- **待ち受けの範囲**: v1 では Tailscale の ID をアプリ側では検証せず、Tailscale IP へのバインドと ACL に依存する。認可画面には接続元の IP アドレスと使用された鍵の指紋・コメントを表示する。
 
 ## リクエストと応答
 
@@ -122,7 +149,7 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 
 認可画面には次の項目を表示する。
 
-- 依頼元: SSH 接続元の IP アドレス、使用された公開鍵のコメントと SHA-256 指紋
+- 依頼元: Tailscale のノード名とタグ、接続元 IP アドレス、使用された公開鍵のコメントと SHA-256 指紋
 - リクエスト ID、受信時刻、残り時間、待ち件数
 - ターゲット名と解決後の実行先（`local` ならゲートウェイ上、ssh なら `destination` とポート）
 - cwd
@@ -156,6 +183,8 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 - `type: "local"`: ゲートウェイ上で実行する。任意で既定の `cwd` を指定できる（省略時はユーザーのホームディレクトリ）。
 - `type: "ssh"`: ゲートウェイから SSH で実行する。`destination` は OpenSSH の `user@host` または `~/.ssh/config` のホスト別名。先頭が `-` の値、空白・制御文字・NUL を含む値は拒否する。任意で `port`（1〜65535）と既定の `cwd` を指定できる。
 
+SSH ターゲットへの接続はホストの通常のネットワークスタックとシステムの `ssh` を使い、tsnet のトンネルは使いません。tailnet 経由でしか届かないホストは v1 の対象外で、必要になったら `tsnet.Dial` を使う executor を追加します。
+
 ### local の実行
 
 - `exec.Command("/bin/sh", "-c", command)` を直接起動する。コマンド文字列は認可画面で表示したものをそのまま使う。
@@ -180,7 +209,14 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 
 ```json
 {
-  "listen": "100.64.0.10:443",
+  "tailscale": {
+    "hostname": "purrmit",
+    "auth_key_file": "~/.config/purrmit/tailscale-authkey",
+    "state_dir": "~/.local/state/purrmit/tsnet",
+    "tags": ["tag:muse-use"],
+    "allowed_tags": ["tag:muse-agent"],
+    "listen_port": 443
+  },
   "ssh_user": "purrmit",
   "authorized_keys_file": "~/.config/purrmit/authorized_keys",
   "state_dir": "~/.local/state/purrmit",
@@ -200,7 +236,12 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 
 | フィールド | 既定値 | 内容 |
 | --- | --- | --- |
-| `listen` | なし（必須） | `IP:port`。ワイルドカード不可。Tailscale IP と、ACL で許可したポートを書く |
+| `tailscale.hostname` | `"purrmit"` | tailnet 上のノード名。`<hostname>.<tailnet>.ts.net` になる |
+| `tailscale.auth_key_file` | `~/.config/purrmit/tailscale-authkey` | タグ付き auth key を 1 行書いた 0600 のファイル。初回参加に必要。状態があれば省略・削除可 |
+| `tailscale.state_dir` | `~/.local/state/purrmit/tsnet` | tsnet のノード状態。0700 |
+| `tailscale.tags` | `[]` | ノードに広告するタグ。ACL の `tagOwners` と auth key の権限に従う |
+| `tailscale.allowed_tags` | なし（必須） | 接続を許可する接続元タグ。1 件以上 |
+| `tailscale.listen_port` | `443` | tailnet 上で待ち受ける仮想ポート（1〜65535）。ACL の宛先ポートと一致させる |
 | `ssh_user` | `"purrmit"` | SSH 接続で受け付けるユーザー名 |
 | `authorized_keys_file` | `~/.config/purrmit/authorized_keys` | Muse の公開鍵を OpenSSH 形式で並べたファイル |
 | `state_dir` | `~/.local/state/purrmit` | ホスト鍵と監査ログの置き場。0700 で作る |
@@ -218,10 +259,11 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 
 ### 前提
 
-- Tailscale の ACL が、エージェントのノードからゲートウェイの SSH ポートへの通信だけを許可している。ゲートウェイの待ち受けは Tailscale IP に限る。
+- Tailscale の制御サーバー、ノード認証、ACL を信頼する。ゲートウェイはタグ付き auth key で参加し、Muse のノードは `tag:muse-agent` を持つ。ACL で `tag:muse-agent → ゲートウェイのタグ:listen_port` だけを許可する。
+- `auth_key_file` は 0600 のローカルファイルで管理し、ログや引数に出さない。初回参加後に削除してよい。ノード状態（`tailscale.state_dir`）はノード鍵を含む秘密として扱う。
 - ゲートウェイの OS ユーザーとローカル環境（端末、ssh-agent、SSH 鍵）は信頼する。同じユーザーで動く別プロセスと root は防御の対象外とする（同じユーザーは自分でコマンドを実行できる）。
 - ユーザーは認可画面でコマンド全文とターゲットを確認する。説明は Muse が書いた未信頼のテキストとして扱い、真偽は保証しない。
-- Muse の秘密鍵が漏れても、認可を経ずにコマンドは実行できない。ただし待ちリクエストを並べることはできるため、鍵の失効は `authorized_keys_file` から削除して行う。
+- Muse の SSH 鍵が漏れても、認可を経ずにコマンドは実行できない。ただし待ちリクエストを並べることはできるため、鍵の失効は `authorized_keys_file` から削除して行う。auth key は参加専用で、コマンド認証には使わない。
 
 ### 攻撃と対策
 
@@ -235,9 +277,11 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 | JSON やシェルの解釈ずれで別のコマンドが動く | リクエストは厳密な JSON 1 件のみ。未知フィールド、NUL、複数値、上限超過を拒否する。ssh と通知コマンドはシェルを介さず引数配列で起動し、cwd は単一引用符でエスケープする。ターゲットは設定済みの名前だけを使う |
 | リプレイ・二重実行 | 接続ごとに 1 リクエスト。リクエスト ID は毎回乱数で作り、判断は待ち状態の ID に 1 回だけ適用する。同じリクエストの結果をキャッシュして再利用しない |
 | 切断との競合 | 切断と判断は同じロックで処理し、判断前に切断されたら取り消す。実行開始後の切断ではコマンドを続行し、出力は捨てる |
-| 外部ネットワークからの到達 | ワイルドカードへのバインドを拒否し、Tailscale IP にだけ待ち受ける。認可用の HTTP ポートは v1 では開けない。認可ソケットは 0600 で同一ユーザーに限る |
+| 外部ネットワークからの到達 | ホストのポートは開かず、tsnet の tailnet リスナーだけで待ち受ける。ACL で接続元タグとポートを絞り、受け入れ時に WhoIs で `allowed_tags` を再確認する。タグの無いノードや不一致のノードは閉じる |
+| Tailscale ノードのなりすまし・誤接続 | ノード認証は Tailscale のノード鍵と制御サーバーに委ねる。アプリ側は WhoIs のノード情報で許可タグを確認し、SSH 公開鍵認証も必須にする。auth key ファイルは 0600、状態ディレクトリは 0700 |
+| auth key の漏えい | auth key は 0600 のファイルから読み、メモリ以外に置かない。ログ・引数・設定 JSON に出さない。初回参加後にファイルを削除でき、漏えい時は Tailscale 管理画面で鍵とノードを失効させる |
 | 大量の接続・出力による資源消費 | 接続数、待ち件数、リクエストサイズ、コマンド長、実行時間に上限を設ける。出力は上限付きチャンクで逐次流し、監査ログには保存しない。時間切れでプロセスグループを止める |
-| 秘密情報の漏えい | 設定に秘密を持たない。SSH はユーザーの ssh-agent と ssh config に任せる。監査ログとホスト鍵は 0600、状態ディレクトリは 0700。通知と systemd journal にはコマンドや説明を出さない |
+| 秘密情報の漏えい | 認証情報を設定 JSON に書かない。SSH はユーザーの ssh-agent と ssh config に任せる。監査ログとホスト鍵は 0600、状態ディレクトリは 0700。通知と systemd journal にはコマンドや説明を出さない |
 | 説明の虚偽 | 技術的な検証はしない。認可画面で説明を未信頼として明示し、実際のコマンド・ターゲット・cwd を判断の中心に置く。監査ログに説明とコマンドを残す |
 
 ### v1 の対象外
@@ -246,14 +290,15 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 - 対話的な PTY セッション、標準入力の転送、SCP/SFTP、ポート転送、agent 転送。
 - スマートフォンからの認可。v1 はローカル端末だけ。
 - 複数ユーザー、権限管理、承認ルールの自動化。
-- 本番サーバーへの purrmit 常駐（各ホストの agent モード）。
+- 本番サーバーへの purrmit 常駐（各ホストの agent モード）と、tailnet 経由でしか届かない SSH ターゲット。
 - 説明文の自動生成や真偽の検証。説明は依頼側のエージェントが書く。
+- ホストの Tailscale や tailscaled の利用。purrmit は自前の tsnet ノードだけを使う。
 
 ## 監査ログ
 
-`state_dir/audit.jsonl`（0600）へ 1 行 1 JSON で追記する。記録する内容は次のとおり。
+`state_dir/audit.jsonl`（0600）へ 1 行 1 JSON で追記します。記録する項目は次のとおりです。
 
-- `request`: 受信時刻、リクエスト ID、接続元 IP、公開鍵の指紋とコメント、ターゲット、cwd、コマンド、説明、実行タイムアウト、正規化したリクエストの SHA-256
+- `request`: 受信時刻、リクエスト ID、Tailscale のノード名とタグ、接続元 IP、公開鍵の指紋とコメント、ターゲット、cwd、コマンド、説明、実行タイムアウト、正規化したリクエストの SHA-256
 - `decision`: 判断時刻、ID、認可 / 拒否 / 時間切れ / 切断による取り消し、拒否理由
 - `execution`: 開始時刻、終了時刻、終了コード、実行時間切れの有無、起動に失敗した場合のエラー
 
@@ -265,13 +310,17 @@ SSH の exit-status は、実行した場合はその終了コード（0〜255�
 
 v1 はローカル端末のコンソールだけで認可する。将来、Tailscale 経由の HTTPS 承認ページを追加するときは、WebAuthn（パスキー）を既存規格として使う。
 
-- 承認ページは Tailscale の証明書を使った HTTPS にし、ワンタイム URL を開いたスマートフォンでパスキー認証する。
+- 承認ページは tsnet の TLS リスナー（Tailscale が発行する証明書）で HTTPS にし、ワンタイム URL を開いたスマートフォンでパスキー認証する。
 - WebAuthn のチャレンジには、リクエスト ID と正規化したリクエストの SHA-256 を紐付ける。ユーザー確認（UV）を必須にし、認可されたリクエストの内容が変わっていないことを保証する。
 - 認可は引き続き 1 回ごとで、恒久許可は作らない。承認エンドポイントは v1 では実装せず、開けない。
 
 ### 各ホスト常駐（agent モード）
 
 ゲートウェイから SSH で届かないホストに purrmit を常駐させ、OpenSSH の `authorized_keys` の強制コマンドとして起動する形態は将来の候補とする。承認要求をユーザーの承認ハブへ届ける経路と、ホストごとの配備・ACL が必要になる。
+
+### tailnet 経由の SSH ターゲット
+
+v1 の SSH 実行はホストの通常のネットワークを使う。tailnet 経由でしか届かないホストを対象にする場合は、tsnet の `Dial` で接続する executor を追加する。
 
 ## 実装計画
 
@@ -280,16 +329,18 @@ Go 1.27 以降、`CGO_ENABLED=0` の静的単一バイナリとして実装す�
 ### 依存
 
 - 標準ライブラリ（`encoding/json`、`net`、`os/exec`、`crypto/ed25519`、`crypto/sha256` など）
+- `tailscale.com/tsnet` — プロセス内蔵の Tailscale ノードと WhoIs
 - `golang.org/x/crypto/ssh` — SSH サーバー
 - `golang.org/x/term` — 認可コンソールの端末制御
 
-バージョンは `go.mod` と `go.sum` で固定する。TUI フレームワークや YAML パーサーは入れない。
+バージョンは `go.mod` と `go.sum` で固定する。tsnet は依存パッケージが多くバイナリサイズも増えるが、ホストの tailscaled や外部バイナリ、VM を用意せず単一バイナリで完結することを優先する。TUI フレームワークや YAML パーサーは入れない。
 
 ### パッケージ構成（予定）
 
 ```text
 cmd/purrmit/          CLI の入口（serve / console / version）
 internal/config/      設定ファイルの読み込みと検証
+internal/tailnet/     tsnet の起動、auth key ファイルの読み込み、WhoIs によるピア検証
 internal/protocol/    リクエスト検証、イベント定義、正規化ダイジェスト
 internal/sshserver/   SSH サーバー、公開鍵認証、exec の制限
 internal/approval/    承認キューの状態機械（待ち・認可・拒否・時間切れ・切断）
@@ -301,13 +352,14 @@ internal/audit/       監査ログの追記
 ### 最初に書くファイルとテスト
 
 1. `go.mod` と `internal/protocol` — リクエスト検証（未知フィールド、説明の空、NUL、各上限）とイベントのエンコード・デコードを表駆動テストで固定する。
-2. `internal/approval` — 偽の時計を使い、認可・拒否・時間切れ・切断の競合、判断の単回性、期限切れ ID の無視をテストする。
-3. `internal/executor` — local の cwd とタイムアウト（プロセスグループの終了）、ssh の引数組み立てと cwd の引用符エスケープをテストする。実際の本番ホストには接続しない。ssh は偽の実行ファイルに差し替えて引数と終了コードを確かめる。
-4. `internal/console` — 制御文字・ESC・双方向制御文字を含む説明とコマンドが、端末へ生の制御列として出ないことをテストする。
-5. `internal/sshserver` — ループバックの一時ポートで in-process の SSH クライアントを使い、公開鍵認証、シェル・PTY の拒否、1 接続 1 リクエスト、認可後の stdout ストリーム、拒否時に実行されないことを結合テストする。
-6. `internal/config` — 厳密な JSON 読み込み、ワイルドカード待ち受けの拒否、未知のターゲットの拒否をテストする。
+2. `internal/config` — 厳密な JSON 読み込み、`tailscale` 設定の検証（`allowed_tags` が非空、`listen_port` の範囲、`auth_key_file` の権限 0600/0400、状態が無く鍵も無いときの起動拒否）、未知のターゲットの拒否をテストする。
+3. `internal/tailnet` — auth key ファイルの読み込みと権限検査、状態があるときの鍵省略、WhoIs 結果のタグ照合を、tsnet を起動しない偽のピア検証でテストする。
+4. `internal/approval` — 偽の時計を使い、認可・拒否・時間切れ・切断の競合、判断の単回性、期限切れ ID の無視をテストする。
+5. `internal/executor` — local の cwd とタイムアウト（プロセスグループの終了）、ssh の引数組み立てと cwd の引用符エスケープをテストする。実際の本番ホストには接続しない。ssh は偽の実行ファイルに差し替えて引数と終了コードを確かめる。
+6. `internal/console` — 制御文字・ESC・双方向制御文字を含む説明とコマンドが、端末へ生の制御列として出ないことをテストする。
+7. `internal/sshserver` — ループバックの一時ポートで in-process の SSH クライアントを使い、公開鍵認証、シェル・PTY の拒否、1 接続 1 リクエスト、認可後の stdout ストリーム、拒否時に実行されないことを結合テストする。リスナーとピア検証はインターフェースで差し替える。
 
-手動確認は、local ターゲットで `echo` の認可・拒否・時間切れ・切断を確認し、その後に実際の Tailscale と ssh 先で確認する。systemd user unit と通知コマンドは結合テストの対象外とし、手動で確認する。
+手動確認は、local ターゲットで `echo` の認可・拒否・時間切れ・切断を確認し、その後に実際の tailnet でタグ付き auth key を使って参加・WhoIs のタグ照合・Muse からの SSH 依頼を確認する。systemd user unit と通知コマンドは結合テストの対象外とし、手動で確認する。
 
 ### ビルドと配布（予定）
 
