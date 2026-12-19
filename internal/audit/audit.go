@@ -42,6 +42,8 @@ type RequestRecord struct {
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	ContentSHA256  string `json:"content_sha256,omitempty"`
 	ContentBytes   int    `json:"content_bytes,omitempty"`
+	PatchSHA256    string `json:"patch_sha256,omitempty"`
+	PatchBytes     int    `json:"patch_bytes,omitempty"`
 	Mode           string `json:"mode,omitempty"`
 	Explanation    string `json:"explanation"`
 	TimeoutSec     int    `json:"timeout_sec"`

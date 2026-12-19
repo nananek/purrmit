@@ -54,14 +54,14 @@ type Entry struct {
 	// Kind is the request kind: "request" for a shell command, or
 	// "fetch" / "create" / "edit" for a file command. Command holds
 	// the shell command for KindCommand and a short summary such as
-	// "edit /path" for the file kinds. Path, Content,
+	// "edit /path" for the file kinds. Path, Content, Patch,
 	// ExpectedSHA256 and Mode carry the file command details the
 	// console shows for approval.
 	Kind           string
 	Command        string
 	Path           string
 	Content        string
-	OldContent     string
+	Patch          string
 	ExpectedSHA256 string
 	Mode           int
 	TimeoutSec     int
@@ -194,7 +194,7 @@ func (q *Queue) Submit(sub Submission) (*Pending, error) {
 		Command:        sub.ExecCommand,
 		Path:           sub.Snapshot.Path,
 		Content:        sub.Snapshot.Content,
-		OldContent:     sub.Snapshot.OldContent,
+		Patch:          sub.Snapshot.Patch,
 		ExpectedSHA256: sub.Snapshot.ExpectedSHA256,
 		Mode:           sub.Snapshot.Mode,
 		TimeoutSec:     sub.Snapshot.TimeoutSec,
@@ -564,6 +564,8 @@ func (q *Queue) logRequestLocked(e Entry) {
 		ExpectedSHA256: e.ExpectedSHA256,
 		ContentSHA256:  contentSHA256(e),
 		ContentBytes:   contentBytes(e),
+		PatchSHA256:    patchSHA256(e),
+		PatchBytes:     patchBytes(e),
 		Mode:           auditMode(e),
 		Explanation:    e.Explanation,
 		TimeoutSec:     e.TimeoutSec,
@@ -642,17 +644,31 @@ func auditCommand(e Entry) string {
 }
 
 func contentSHA256(e Entry) string {
-	if e.Kind != protocol.KindCreate && e.Kind != protocol.KindEdit {
+	if e.Kind != protocol.KindCreate {
 		return ""
 	}
 	return protocol.Snapshot{Kind: e.Kind, Content: e.Content}.ContentSHA256()
 }
 
 func contentBytes(e Entry) int {
-	if e.Kind != protocol.KindCreate && e.Kind != protocol.KindEdit {
+	if e.Kind != protocol.KindCreate {
 		return 0
 	}
 	return len(e.Content)
+}
+
+func patchSHA256(e Entry) string {
+	if e.Kind != protocol.KindEdit {
+		return ""
+	}
+	return protocol.Snapshot{Kind: e.Kind, Patch: e.Patch}.PatchSHA256()
+}
+
+func patchBytes(e Entry) int {
+	if e.Kind != protocol.KindEdit {
+		return 0
+	}
+	return len(e.Patch)
 }
 
 func auditMode(e Entry) string {

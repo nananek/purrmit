@@ -972,8 +972,13 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 			add("現在の内容の SHA-256 (expected_sha256):")
 			add("  " + e.ExpectedSHA256)
 		}
-		contentSHA := protocol.Snapshot{Kind: e.Kind, Content: e.Content}.ContentSHA256()
-		add(fmt.Sprintf("新しい内容: %d バイト, SHA-256 %s", len(e.Content), contentSHA))
+		if e.Kind == protocol.KindCreate {
+			contentSHA := protocol.Snapshot{Kind: e.Kind, Content: e.Content}.ContentSHA256()
+			add(fmt.Sprintf("新しい内容: %d バイト, SHA-256 %s", len(e.Content), contentSHA))
+		} else {
+			patchSHA := protocol.Snapshot{Kind: e.Kind, Patch: e.Patch}.PatchSHA256()
+			add(fmt.Sprintf("patch: %d バイト, SHA-256 %s", len(e.Patch), patchSHA))
+		}
 		blank()
 		if e.Kind == protocol.KindCreate {
 			add("※ 既にあるファイルは上書きしません。ある場合は失敗します")
@@ -982,15 +987,8 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 		}
 		blank()
 		if e.Kind == protocol.KindEdit {
-			add("差分（- 現在の内容 / + 編集後の内容）:")
-			if e.OldContent == e.Content {
-				add("(内容は変わりません)")
-			} else {
-				rows = append(rows, formatDiffRows(e.OldContent, e.Content, width)...)
-				if strings.HasSuffix(e.OldContent, "\n") != strings.HasSuffix(e.Content, "\n") {
-					add("※ 末尾の改行の有無が変わります")
-				}
-			}
+			add("差分（patch）:")
+			rows = append(rows, formatPatchRows(e.Patch, width)...)
 		} else {
 			add("新しい内容全文:")
 			if e.Content == "" {

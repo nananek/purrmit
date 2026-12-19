@@ -823,8 +823,8 @@ func TestSSHFileCommands(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte("key = 1\n"))
 	events, status = run("edit", body(map[string]any{
-		"path": "app.conf", "content": "key = 2\n",
-		"old_content":     "key = 1\n",
+		"path":            "app.conf",
+		"patch":           "@@ -1 +1 @@\n-key = 1\n+key = 2\n",
 		"expected_sha256": hex.EncodeToString(sum[:]),
 	}))
 	if status == 0 || !strings.Contains(stderrText(events), "sha256 mismatch") {

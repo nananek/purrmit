@@ -249,11 +249,11 @@ func TestValidateFileKinds(t *testing.T) {
 		t.Fatalf("create snapshot = %+v", res.Snapshot)
 	}
 
-	res, perr = ValidateKind([]byte(`{"explanation":"直す","target":"prod","path":"/srv/app.conf","content":"new\n","old_content":"old\n","expected_sha256":"01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"}`), KindEdit, defaultOpts())
+	res, perr = ValidateKind([]byte(`{"explanation":"直す","target":"prod","path":"/srv/app.conf","patch":"@@ -1 +1 @@\n-old\n+new\n","expected_sha256":"01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"}`), KindEdit, defaultOpts())
 	if perr != nil {
 		t.Fatalf("edit: %v", perr)
 	}
-	if res.Snapshot.ExpectedSHA256 != "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee" || res.Snapshot.OldContent != "old\n" {
+	if res.Snapshot.ExpectedSHA256 != "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee" || res.Snapshot.Patch != "@@ -1 +1 @@\n-old\n+new\n" {
 		t.Fatalf("edit snapshot = %+v", res.Snapshot)
 	}
 }
@@ -273,13 +273,14 @@ func TestValidateFileKindErrors(t *testing.T) {
 		{"create bad mode text", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":"rwx"}`},
 		{"create mode setuid", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":"4755"}`},
 		{"create mode number", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","mode":420}`},
-		{"edit missing hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y"}`},
-		{"edit short hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"abc"}`},
-		{"edit uppercase hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + strings.Repeat("A", 64) + `"}`},
-		{"edit with mode", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `","mode":"0644"}`},
-		{"edit missing old content", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `"}`},
-		{"edit old content hash mismatch", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","old_content":"old\n","expected_sha256":"` + hash + `"}`},
-		{"create with old content", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","old_content":"old\n"}`},
+		{"edit missing hash", KindEdit, `{"explanation":"a","target":"local","path":"x","patch":"@@ -1 +1 @@\n-a\n+b\n"}`},
+		{"edit short hash", KindEdit, `{"explanation":"a","target":"local","path":"x","patch":"@@ -1 +1 @@\n-a\n+b\n","expected_sha256":"abc"}`},
+		{"edit uppercase hash", KindEdit, `{"explanation":"a","target":"local","path":"x","patch":"@@ -1 +1 @@\n-a\n+b\n","expected_sha256":"` + strings.Repeat("A", 64) + `"}`},
+		{"edit with mode", KindEdit, `{"explanation":"a","target":"local","path":"x","patch":"@@ -1 +1 @@\n-a\n+b\n","expected_sha256":"` + hash + `","mode":"0644"}`},
+		{"edit missing patch", KindEdit, `{"explanation":"a","target":"local","path":"x","expected_sha256":"` + hash + `"}`},
+		{"edit invalid patch", KindEdit, `{"explanation":"a","target":"local","path":"x","patch":"not a patch\n","expected_sha256":"` + hash + `"}`},
+		{"edit with content", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","patch":"@@ -1 +1 @@\n-a\n+b\n","expected_sha256":"` + hash + `"}`},
+		{"create with patch", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","patch":"@@ -1 +1 @@\n-a\n+b\n"}`},
 		{"path directory", KindFetch, `{"explanation":"a","target":"local","path":"/tmp/"}`},
 		{"path root", KindFetch, `{"explanation":"a","target":"local","path":"/"}`},
 		{"path dotdot", KindFetch, `{"explanation":"a","target":"local","path":".."}`},

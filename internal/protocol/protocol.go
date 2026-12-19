@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nananek/purrmit/internal/unidiff"
 )
 
 // Request kinds. The kind is the SSH exec command string: "request" runs a
@@ -81,7 +83,7 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 // Snapshot is the normalized, immutable form of a validated request.
-// Command is set for KindCommand; Path, Content, OldContent,
+// Command is set for KindCommand; Path, Content, Patch,
 // ExpectedSHA256 and Mode are set for the file kinds as applicable.
 type Snapshot struct {
 	Kind        string `json:"kind"`
@@ -90,11 +92,11 @@ type Snapshot struct {
 	Command     string `json:"command,omitempty"`
 	Path        string `json:"path,omitempty"`
 	Content     string `json:"content,omitempty"`
-	// OldContent is the current content of an edit target, as fetched
-	// by the agent. Its SHA-256 must equal ExpectedSHA256, which binds
-	// the diff shown for approval to the content whose hash is
-	// verified again at execution time.
-	OldContent     string `json:"old_content,omitempty"`
+	// Patch is the unified diff an edit applies. ExpectedSHA256 is
+	// the hash of the content the patch was made against, as fetched
+	// and hashed by the agent; the patch is applied only after the
+	// current file hashes to the same value.
+	Patch          string `json:"patch,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	Mode           int    `json:"mode,omitempty"`
 	Cwd            string `json:"cwd"`
@@ -102,12 +104,22 @@ type Snapshot struct {
 }
 
 // ContentSHA256 returns the SHA-256 hex digest of the new content carried
-// by a create or edit request, or "" for other kinds.
+// by a create request, or "" for other kinds.
 func (s Snapshot) ContentSHA256() string {
-	if s.Kind != KindCreate && s.Kind != KindEdit {
+	if s.Kind != KindCreate {
 		return ""
 	}
 	sum := sha256.Sum256([]byte(s.Content))
+	return hex.EncodeToString(sum[:])
+}
+
+// PatchSHA256 returns the SHA-256 hex digest of the patch carried by an
+// edit request, or "" for other kinds.
+func (s Snapshot) PatchSHA256() string {
+	if s.Kind != KindEdit {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(s.Patch))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -291,8 +303,7 @@ func allowedFields(kind string) map[string]bool {
 		fields["mode"] = true
 	case KindEdit:
 		fields["path"] = true
-		fields["content"] = true
-		fields["old_content"] = true
+		fields["patch"] = true
 		fields["expected_sha256"] = true
 	}
 	return fields
@@ -330,27 +341,24 @@ func validateFileFields(fields map[string]json.RawMessage, snap *Snapshot) *Erro
 	}
 	snap.Path = path
 
-	if snap.Kind == KindFetch {
-		return nil
-	}
-
-	content, ok, err := stringField(fields, "content")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return invalid("content is required")
-	}
-	if len(content) > MaxFileBytes {
-		return invalid(fmt.Sprintf("content must be at most %d bytes", MaxFileBytes))
-	}
-	if !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
-		return invalid("content must be UTF-8 text without NUL")
-	}
-	snap.Content = content
-
 	switch snap.Kind {
+	case KindFetch:
+		return nil
 	case KindCreate:
+		content, ok, err := stringField(fields, "content")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return invalid("content is required")
+		}
+		if len(content) > MaxFileBytes {
+			return invalid(fmt.Sprintf("content must be at most %d bytes", MaxFileBytes))
+		}
+		if !utf8.ValidString(content) || strings.IndexByte(content, 0) >= 0 {
+			return invalid("content must be UTF-8 text without NUL")
+		}
+		snap.Content = content
 		snap.Mode = DefaultCreateMode
 		if raw, present := fields["mode"]; present {
 			mode, perr := parseMode(raw)
@@ -371,24 +379,23 @@ func validateFileFields(fields map[string]json.RawMessage, snap *Snapshot) *Erro
 			return invalid("expected_sha256 must be 64 lowercase hex characters")
 		}
 		snap.ExpectedSHA256 = expected
-		old, ok, err := stringField(fields, "old_content")
+		patch, ok, err := stringField(fields, "patch")
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return invalid("old_content is required for edit; fetch the file first and send its current content")
+			return invalid("patch is required for edit")
 		}
-		if len(old) > MaxFileBytes {
-			return invalid(fmt.Sprintf("old_content must be at most %d bytes", MaxFileBytes))
+		if len(patch) > MaxFileBytes {
+			return invalid(fmt.Sprintf("patch must be at most %d bytes", MaxFileBytes))
 		}
-		if !utf8.ValidString(old) || strings.IndexByte(old, 0) >= 0 {
-			return invalid("old_content must be UTF-8 text without NUL")
+		if !utf8.ValidString(patch) || strings.IndexByte(patch, 0) >= 0 {
+			return invalid("patch must be UTF-8 text without NUL")
 		}
-		sum := sha256.Sum256([]byte(old))
-		if hex.EncodeToString(sum[:]) != expected {
-			return invalid("old_content does not hash to expected_sha256; fetch the file again and recompute the hash")
+		if _, err := unidiff.Parse(patch); err != nil {
+			return invalid("patch is not a valid single-file unified diff: " + err.Error())
 		}
-		snap.OldContent = old
+		snap.Patch = patch
 	}
 	return nil
 }
@@ -515,7 +522,7 @@ func CanonicalJSON(s Snapshot) []byte {
 		Command        string `json:"command"`
 		Path           string `json:"path"`
 		Content        string `json:"content"`
-		OldContent     string `json:"old_content"`
+		Patch          string `json:"patch"`
 		ExpectedSHA256 string `json:"expected_sha256"`
 		Mode           int    `json:"mode"`
 		Cwd            string `json:"cwd"`
@@ -527,7 +534,7 @@ func CanonicalJSON(s Snapshot) []byte {
 		Command:        s.Command,
 		Path:           s.Path,
 		Content:        s.Content,
-		OldContent:     s.OldContent,
+		Patch:          s.Patch,
 		ExpectedSHA256: s.ExpectedSHA256,
 		Mode:           s.Mode,
 		Cwd:            s.Cwd,

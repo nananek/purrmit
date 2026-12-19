@@ -15,6 +15,11 @@ import (
 	"github.com/nananek/purrmit/internal/protocol"
 )
 
+// patchReplace is a one-line unified diff replacing oldLine with newLine.
+func patchReplace(oldLine, newLine string) string {
+	return "@@ -1 +1 @@\n-" + oldLine + "\n+" + newLine + "\n"
+}
+
 func hashOf(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
@@ -80,7 +85,7 @@ func TestFetchCreateEditLocal(t *testing.T) {
 	// edit with the hash computed from the fetched content.
 	res, out, errOut = run(t, localSpec(dir, protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "app.conf",
-		Content: "key = 2\n", ExpectedSHA256: hashOf(out),
+		Patch: patchReplace("key = 1", "key = 2"), ExpectedSHA256: hashOf(out),
 	}))
 	if res.Code != 0 {
 		t.Fatalf("edit code=%d stderr=%q", res.Code, errOut)
@@ -139,7 +144,7 @@ func TestEditRejectsStaleHash(t *testing.T) {
 	// The agent hashed an older version of the file.
 	res, _, errOut := run(t, localSpec(dir, protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "app.conf",
-		Content: "new\n", ExpectedSHA256: hashOf("older\n"),
+		Patch: patchReplace("older", "new"), ExpectedSHA256: hashOf("older\n"),
 	}))
 	if res.Code == 0 || !strings.Contains(errOut, "sha256 mismatch") {
 		t.Fatalf("stale edit: code=%d stderr=%q", res.Code, errOut)
@@ -165,7 +170,7 @@ func TestEditMissingAndFetchErrors(t *testing.T) {
 	dir := t.TempDir()
 	res, _, errOut := run(t, localSpec(dir, protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "missing.txt",
-		Content: "new\n", ExpectedSHA256: hashOf(""),
+		Patch: patchReplace("old", "new"), ExpectedSHA256: hashOf(""),
 	}))
 	if res.Code == 0 || !strings.Contains(errOut, "does not exist") {
 		t.Fatalf("edit missing: code=%d stderr=%q", res.Code, errOut)
@@ -225,7 +230,7 @@ func TestEditThroughSymlinkKeepsLink(t *testing.T) {
 	}
 	res, _, errOut := run(t, localSpec(dir, protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "link.conf",
-		Content: "new\n", ExpectedSHA256: hashOf("old\n"),
+		Patch: patchReplace("old", "new"), ExpectedSHA256: hashOf("old\n"),
 	}))
 	if res.Code != 0 {
 		t.Fatalf("edit through symlink: code=%d stderr=%q", res.Code, errOut)
@@ -257,8 +262,8 @@ func TestConcurrentEditsOnlyOneLands(t *testing.T) {
 		t.Fatal(err)
 	}
 	specs := []Spec{
-		localSpec(dir, protocol.Snapshot{Kind: protocol.KindEdit, Path: "app.conf", Content: "one\n", ExpectedSHA256: hashOf("base\n")}),
-		localSpec(dir, protocol.Snapshot{Kind: protocol.KindEdit, Path: "app.conf", Content: "two\n", ExpectedSHA256: hashOf("base\n")}),
+		localSpec(dir, protocol.Snapshot{Kind: protocol.KindEdit, Path: "app.conf", Patch: patchReplace("base", "one"), ExpectedSHA256: hashOf("base\n")}),
+		localSpec(dir, protocol.Snapshot{Kind: protocol.KindEdit, Path: "app.conf", Patch: patchReplace("base", "two"), ExpectedSHA256: hashOf("base\n")}),
 	}
 	type outcome struct {
 		code   int
@@ -353,7 +358,7 @@ func TestFileCommandsOverFakeSSH(t *testing.T) {
 
 	res, _, errOut = run(t, spec(protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "app.conf",
-		Content: "key = 2\n", ExpectedSHA256: hashOf("stale\n"),
+		Patch: patchReplace("key = 1", "key = 2"), ExpectedSHA256: hashOf("stale\n"),
 	}))
 	if res.Code == 0 || !strings.Contains(errOut, "sha256 mismatch") {
 		t.Fatalf("ssh stale edit: code=%d stderr=%q", res.Code, errOut)
@@ -365,7 +370,7 @@ func TestFileCommandsOverFakeSSH(t *testing.T) {
 
 	res, out, errOut = run(t, spec(protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "app.conf",
-		Content: "key = 2\n", ExpectedSHA256: hashOf("key = 1\n"),
+		Patch: patchReplace("key = 1", "key = 2"), ExpectedSHA256: hashOf("key = 1\n"),
 	}))
 	if res.Code != 0 {
 		t.Fatalf("ssh edit code=%d stderr=%q", res.Code, errOut)
@@ -414,7 +419,7 @@ func TestFetchFIFOAndEditTooLargeDoNotHang(t *testing.T) {
 	}
 	res, _, errOut = run(t, localSpec(dir, protocol.Snapshot{
 		Kind: protocol.KindEdit, Path: "big.txt",
-		Content: "small\n", ExpectedSHA256: hashOf(big),
+		Patch: patchReplace("a", "small"), ExpectedSHA256: hashOf(big),
 	}))
 	if res.Code == 0 || !strings.Contains(errOut, "larger than") {
 		t.Fatalf("edit too large: code=%d stderr=%q", res.Code, errOut)

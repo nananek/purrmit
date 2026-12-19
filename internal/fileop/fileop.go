@@ -4,10 +4,11 @@
 // to be expressed as a shell command. Their constraints are enforced
 // here, by purrmit, after the user approves the request:
 //
-//   - edit carries expected_sha256, the hash of the current content as
-//     computed by the agent from an earlier fetch. The current file is
-//     hashed again here and the edit is refused when the hashes differ,
-//     so an edit based on stale content never lands.
+//   - edit carries a unified diff patch and expected_sha256, the hash
+//     of the content the patch was made against, as computed by the
+//     agent from an earlier fetch. The current file is hashed again
+//     here and the patch is applied only when the hashes match, so an
+//     edit based on stale content never lands.
 //   - create refuses to overwrite: an existing path, including a
 //     dangling symlink, is an error.
 //   - From the hash verification (or the existence check for create)
@@ -42,6 +43,7 @@ import (
 	"github.com/nananek/purrmit/internal/config"
 	"github.com/nananek/purrmit/internal/executor"
 	"github.com/nananek/purrmit/internal/protocol"
+	"github.com/nananek/purrmit/internal/unidiff"
 )
 
 // Spec describes one approved file command.
@@ -297,7 +299,7 @@ func localCreate(ctx context.Context, spec Spec, path string) opResult {
 		return failure(spec, "%s", localErrText(err))
 	}
 	syncDir(dir)
-	return summary(spec, "created", spec.Snapshot.Path)
+	return summary(spec, "created", spec.Snapshot.Path, spec.Snapshot.Content)
 }
 
 func localEdit(ctx context.Context, spec Spec, path string) opResult {
@@ -347,13 +349,18 @@ func localEditLocked(ctx context.Context, spec Spec, path, real, dir string) opR
 	if info.Size() > protocol.MaxFileBytes {
 		return failure(spec, "file is larger than %d bytes; use a shell command request for larger files", protocol.MaxFileBytes)
 	}
-	actual, err := hashFile(ctx, real)
+	current, err := readFileLimited(ctx, real)
 	if err != nil {
 		return failure(spec, "%s", localErrText(err))
 	}
+	actual := sha256Hex(current)
 	if actual != spec.Snapshot.ExpectedSHA256 {
 		return failure(spec, "sha256 mismatch: expected %s, actual %s; fetch the file again, recompute the hash, and retry",
 			spec.Snapshot.ExpectedSHA256, actual)
+	}
+	newContent, err := applyPatch(spec, string(current))
+	if err != nil {
+		return failure(spec, "%s", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return failure(spec, "%s", err)
@@ -364,7 +371,7 @@ func localEditLocked(ctx context.Context, spec Spec, path, real, dir string) opR
 	} else {
 		mode = info.Mode().Perm()
 	}
-	tmp, err := writeTemp(dir, spec.Snapshot.Content, mode)
+	tmp, err := writeTemp(dir, newContent, mode)
 	if err != nil {
 		return failure(spec, "%s", localErrText(err))
 	}
@@ -386,16 +393,49 @@ func localEditLocked(ctx context.Context, spec Spec, path, real, dir string) opR
 		return failure(spec, "%s", localErrText(err))
 	}
 	syncDir(dir)
-	return summary(spec, "edited", spec.Snapshot.Path)
+	return summary(spec, "edited", spec.Snapshot.Path, newContent)
 }
 
-func summary(spec Spec, verb, path string) opResult {
-	content := spec.Snapshot.Content
+func summary(spec Spec, verb, path, content string) opResult {
 	return opResult{
 		stdout: []byte(fmt.Sprintf("%s %s (%d bytes, sha256 %s)\n",
-			verb, path, len(content), spec.Snapshot.ContentSHA256())),
+			verb, path, len(content), sha256Hex([]byte(content)))),
 		code: 0,
 	}
+}
+
+func sha256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+// applyPatch parses the request's patch and applies it to current,
+// which the caller has already verified against expected_sha256.
+func applyPatch(spec Spec, current string) (string, error) {
+	patch, err := unidiff.Parse(spec.Snapshot.Patch)
+	if err != nil {
+		return "", fmt.Errorf("patch is not a valid single-file unified diff: %s", err)
+	}
+	result, err := patch.Apply(current)
+	if err != nil {
+		return "", fmt.Errorf("patch does not apply to the current content: %s; fetch the file again and remake the patch", err)
+	}
+	if len(result) > protocol.MaxFileBytes {
+		return "", fmt.Errorf("edited file would be larger than %d bytes; use a shell command request for larger files", protocol.MaxFileBytes)
+	}
+	return result, nil
+}
+
+func readFileLimited(ctx context.Context, path string) ([]byte, error) {
+	f, err := openRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return io.ReadAll(io.LimitReader(f, protocol.MaxFileBytes+1))
 }
 
 // writeTemp writes content to a new temporary file in dir with the given
@@ -547,6 +587,43 @@ func localErrText(err error) string {
 // flock, sha256sum, mktemp and readlink on the remote (util-linux and
 // coreutils on Linux).
 func runSSH(ctx context.Context, spec Spec) opResult {
+	if spec.Snapshot.Kind == protocol.KindEdit {
+		return runSSHEdit(ctx, spec)
+	}
+	return runSSHScript(ctx, spec)
+}
+
+// runSSHEdit applies an edit on an ssh target in two phases, both after
+// approval: read the current content, verify its hash against
+// expected_sha256 and apply the patch here, then write the result with
+// the remote edit script, which verifies the hash again under the
+// remote directory lock before replacing the file. The lock is not
+// held between the phases, but the second verification means a change
+// in between fails the edit instead of being overwritten.
+func runSSHEdit(ctx context.Context, spec Spec) opResult {
+	fetchSpec := spec
+	fetchSpec.Snapshot.Kind = protocol.KindFetch
+	fetched := runSSHScript(ctx, fetchSpec)
+	if fetched.code != 0 {
+		// Report the failure as the edit the user approved.
+		fetched.stderr = strings.Replace(fetched.stderr, "purrmit: fetch ", "purrmit: edit ", 1)
+		return fetched
+	}
+	actual := sha256Hex(fetched.stdout)
+	if actual != spec.Snapshot.ExpectedSHA256 {
+		return failure(spec, "sha256 mismatch: expected %s, actual %s; fetch the file again, recompute the hash, and retry",
+			spec.Snapshot.ExpectedSHA256, actual)
+	}
+	newContent, err := applyPatch(spec, string(fetched.stdout))
+	if err != nil {
+		return failure(spec, "%s", err)
+	}
+	writeSpec := spec
+	writeSpec.Snapshot.Content = newContent
+	return runSSHScript(ctx, writeSpec)
+}
+
+func runSSHScript(ctx context.Context, spec Spec) opResult {
 	script := remoteScript(spec)
 	args := executor.SSHArgs(spec.Target, script)
 	cmd := exec.CommandContext(ctx, "ssh", args...)
@@ -626,7 +703,7 @@ func remoteScript(spec Spec) string {
 	fmt.Fprintf(&b, "kind=%s\n", executor.QuoteSingle(snap.Kind))
 	fmt.Fprintf(&b, "expected=%s\n", executor.QuoteSingle(snap.ExpectedSHA256))
 	fmt.Fprintf(&b, "mode=%s\n", executor.QuoteSingle(fmt.Sprintf("%04o", snap.Mode)))
-	fmt.Fprintf(&b, "newsha=%s\n", executor.QuoteSingle(snap.ContentSHA256()))
+	fmt.Fprintf(&b, "newsha=%s\n", executor.QuoteSingle(sha256Hex([]byte(snap.Content))))
 	fmt.Fprintf(&b, "newsize=%d\n", len(snap.Content))
 	fmt.Fprintf(&b, "limit=%d\n", protocol.MaxFileBytes)
 	fmt.Fprintf(&b, "lockwait=%d\n", timeoutSec)
