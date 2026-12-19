@@ -53,7 +53,7 @@ OS 固有の部分は `_linux.go` にまとめます。対象は、プロセス�
           ├─ local: このマシン（ゲートウェイ）で /bin/sh -c <command>
           │        手元のデバイス、ssh-agent、gpg-agent、ファイルを使える
           └─ ssh:   ssh -T ... <destination> <remote command>
-                         │ ゲートウェイの通常のネットワーク、~/.ssh/config、ssh-agent、known_hosts
+                         │ システムの ssh、~/.ssh/config、ssh-agent、known_hosts を使う
                          │ 認証に使う鍵やエージェントはゲートウェイ側で使い、リモートへ転送しない
                          ▼
                    [SSH ターゲット（本番サーバーなど）]
@@ -180,7 +180,7 @@ SSH サーバーは `golang.org/x/crypto/ssh` で実装し、tsnet のリスナ�
 - `type: "local"`: ゲートウェイ上で実行します。任意で既定の `cwd` を指定できます。省略時はユーザーのホームディレクトリです。
 - `type: "ssh"`: ゲートウェイから SSH で実行します。`destination` は OpenSSH の `user@host` または `~/.ssh/config` のホスト別名です。先頭が `-` の値、空白・制御文字・NUL を含む値は拒否します。任意で `port`（1〜65535）と既定の `cwd` を指定できます。
 
-SSH ターゲットへの接続には、ホストの通常のネットワークスタックとシステムの `ssh` を使います。tsnet のトンネルは使いません。tailnet 経由でしか届かないホストは v1 の対象外で、必要になったら `tsnet.Dial` を使う executor を追加します。
+SSH ターゲットへの接続には、システムの `ssh` を使います。`~/.ssh/config`、ssh-agent、known_hosts をそのまま使います。
 
 ### local の実行
 
@@ -264,7 +264,7 @@ SSH ターゲットへの接続には、ホストの通常のネットワーク�
 - 端末で PIN を入力するデバイスの使い方。GUI の pinentry などは使える。
 - スマートフォンからの認可。v1 はローカル端末だけ。
 - 複数ユーザー、権限管理、承認ルールの自動化。
-- 本番サーバーへの purrmit 常駐（各ホストの agent モード）と、tailnet 経由でしか届かない SSH ターゲット。
+- 本番サーバーへの purrmit 常駐（各ホストの agent モード）。
 - 説明文の自動生成や真偽の検証。説明は依頼側のエージェントが書く。
 - ホストの Tailscale や tailscaled の利用。purrmit は自前の tsnet ノードだけを使う。
 
@@ -296,10 +296,6 @@ v1 はローカル端末のコンソールだけで認可します。将来、Ta
 ### 各ホスト常駐（agent モード）
 
 ゲートウェイから SSH で届かないホストに purrmit を常駐させ、OpenSSH の `authorized_keys` の強制コマンドとして起動する形態は将来の候補です。承認要求をユーザーの承認ハブへ届ける経路と、ホストごとの配備・ACL が必要になります。
-
-### tailnet 経由の SSH ターゲット
-
-v1 の SSH 実行はホストの通常のネットワークを使います。tailnet 経由でしか届かないホストを対象にする場合は、tsnet の `Dial` で接続する executor を追加します。
 
 ### Linux 以外の OS
 
