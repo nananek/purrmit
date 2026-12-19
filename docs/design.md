@@ -41,7 +41,7 @@ OS 固有の部分は `_linux.go` にまとめます。対象は、プロセス�
 [ゲートウェイ: purrmit]（必要なときに起動するフォアグラウンドプロセス）
     ├─ tsnet（プロセス内蔵の Tailscale ノード）
     │    ・ephemeral auth key で tailnet に参加、状態は起動ごとの一時ディレクトリ
-    │    ・tailnet の仮想ポート（既定 443）で待ち受け。ホストのポートは開けない
+    │    ・tailnet の仮想ポート（既定 22）で待ち受け。ホストのポートは開けない
     │    ・LocalClient().WhoIs で接続元タグを allowed_tags と照合
     ├─ SSH サーバー
     │    ・公開鍵認証、シェル・PTY・サブシステム・転送は拒否
@@ -67,7 +67,7 @@ OS 固有の部分は `_linux.go` にまとめます。対象は、プロセス�
 
 - **auth key:** `tailscale.auth_key_file` に置いた、`ephemeral` と `Reusable` を有効にしたタグ付き auth key（`tskey-auth-...`）を 1 行読みます。起動のたびに必要です。ファイルの所有者がユーザーで、権限が 0600 または 0400 でなければ起動を拒否します。読み込んだ鍵はメモリだけに置き、引数・環境変数・設定 JSON・ログ・監査ログには出しません。
 - **ephemeral ノードと状態:** tsnet を `Ephemeral: true` で動かします。ノード状態は起動ごとに作る 0700 の一時ディレクトリ（`$XDG_RUNTIME_DIR/purrmit/tsnet-*`、`XDG_RUNTIME_DIR` が使えない場合は `os.MkdirTemp` の 0700 ディレクトリ）に置き、終了時に削除します。ノード鍵をディスクに永続化しないので、`purrmit` を終了するとノードは tailnet から外れます。auth key が無ければ起動を失敗させ、対話的な認証 URL には頼りません。ノード名は `hostname` で登録します。SSH のホスト鍵は別に `state_dir/host_ed25519_key` へ永続化するので、Muse 側の known_hosts はそのまま使えます。
-- **タグと待ち受け:** `tailscale.tags` をノードに広告します。`tailscale.listen_port`（既定 443）は tsnet の仮想ポートなので、ホストの特権ポートや既存の sshd と競合しません。ACL では、エージェントのタグからゲートウェイのタグの `listen_port` だけを許可します。
+- **タグと待ち受け:** `tailscale.tags` をノードに広告します。`tailscale.listen_port`（既定 22）は tsnet の仮想ポートなので、ホストの特権ポートや既存の sshd と競合しません。ACL では、エージェントのタグからゲートウェイのタグの `listen_port` だけを許可します。
 - **接続元の検証:** TCP 接続を受け付けたら、`LocalClient()` の `WhoIs` に接続元アドレスを渡してノード情報を取得します。ノードのタグに `tailscale.allowed_tags` のいずれかが含まれていなければ接続を閉じます。WhoIs に失敗した場合も閉じます。タグの無いユーザー所有ノードは v1 では受け付けません。
 - **起動:** tailnet へ接続できるまで待ってから待ち受けを始めます。失敗したらエラーを表示して終了します。次に起動したときは、auth key で新しい ephemeral ノードとして参加し直します。
 

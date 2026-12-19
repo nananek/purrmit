@@ -4,7 +4,7 @@
 
 ## 接続
 
-Tailscale の tailnet 内から、ゲートウェイの `<hostname>.<tailnet>.ts.net` へ SSH で接続します。ポートは `listen_port`（既定は 443）、ユーザー名は `ssh_user`（既定は `agent`）です。実際の値が分からないときはユーザーに確認してください。
+Tailscale の tailnet 内から、ゲートウェイの `<hostname>.<tailnet>.ts.net` へ SSH で接続します。ポートは `listen_port`（既定は 22）、ユーザー名は `ssh_user`（既定は `agent`）です。実際の値が分からないときはユーザーに確認してください。
 
 - 認証は公開鍵だけです。パスワードや対話入力は使えません。
 - exec のコマンド文字列は `request` に固定です。シェル、PTY、サブシステム、ポート転送は拒否されます。
@@ -12,7 +12,7 @@ Tailscale の tailnet 内から、ゲートウェイの `<hostname>.<tailnet>.ts
 - 標準入力へ JSON リクエストを 1 件書いて EOF します。64 KiB を超えると拒否されます。
 
 ```sh
-ssh -T -p 443 agent@purrmit.<tailnet>.ts.net request <<'EOF'
+ssh -T -p 22 agent@purrmit.<tailnet>.ts.net request <<'EOF'
 {
   "explanation": "デプロイ後のアプリの稼働状態と直近のログを確認します",
   "target": "prod",

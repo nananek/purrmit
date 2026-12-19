@@ -42,7 +42,7 @@ purrmit は Tailscale のノード機能を内蔵し、自分自身が tailnet �
 ### Tailscale を用意する
 
 1. エージェントのノードに `tag:muse-agent`、ゲートウェイに `tag:muse-use` のようなタグを付けます。
-2. tailnet の ACL で、エージェントのタグからゲートウェイのタグの `listen_port`（既定 443）への通信だけを許可します。
+2. tailnet の ACL で、エージェントのタグからゲートウェイのタグの `listen_port`（既定 22）への通信だけを許可します。
 3. ゲートウェイ用のタグ付き auth key を発行し、0600 のファイルに 1 行で置きます。auth key では `ephemeral` と `Reusable` を有効にします。
 
 ```sh
@@ -71,7 +71,7 @@ install -m 600 /dev/null "$config_dir/tailscale-authkey"
     "auth_key_file": "~/.config/purrmit/tailscale-authkey",
     "tags": ["tag:muse-use"],
     "allowed_tags": ["tag:muse-agent"],
-    "listen_port": 443
+    "listen_port": 22
   },
   "ssh_user": "agent",
   "authorized_keys_file": "~/.config/purrmit/authorized_keys",
@@ -98,7 +98,7 @@ install -m 600 /dev/null "$config_dir/tailscale-authkey"
 | `tailscale.auth_key_file` | `$XDG_CONFIG_HOME/purrmit/tailscale-authkey`（未設定時 `~/.config/purrmit/tailscale-authkey`） | `ephemeral` と `Reusable` を有効にしたタグ付き auth key を 1 行書いた 0600 または 0400 のファイル。起動のたびに必要 |
 | `tailscale.tags` | `[]` | ノードに付けるタグ。ACL の `tagOwners` と auth key の権限に従う |
 | `tailscale.allowed_tags` | なし（必須） | 接続を許可するエージェントのタグ。1 件以上 |
-| `tailscale.listen_port` | `443` | tailnet 上で待ち受けるポート（1〜65535）。ACL の宛先ポートと一致させる |
+| `tailscale.listen_port` | `22` | tailnet 上で待ち受けるポート（1〜65535）。ACL の宛先ポートと一致させる |
 | `ssh_user` | `"agent"` | SSH 接続で受け付けるユーザー名 |
 | `authorized_keys_file` | `$XDG_CONFIG_HOME/purrmit/authorized_keys`（未設定時 `~/.config/purrmit/authorized_keys`） | エージェントの公開鍵を OpenSSH 形式で並べたファイル |
 | `state_dir` | `$XDG_STATE_HOME/purrmit`（未設定時 `~/.local/state/purrmit`） | ホスト鍵と監査ログの置き場（0700） |

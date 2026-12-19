@@ -27,7 +27,7 @@ func baseJSON(authPath string) string {
     "auth_key_file": %q,
     "tags": ["tag:muse-use"],
     "allowed_tags": ["tag:muse-agent"],
-    "listen_port": 443
+    "listen_port": 22
   },
   "ssh_user": "agent",
   "targets": {
@@ -67,6 +67,25 @@ func TestParseDefaultsAndPaths(t *testing.T) {
 	}
 	if cfg.Targets["prod"].Destination != "deploy@prod.example" || cfg.Targets["prod"].Port != 0 {
 		t.Fatalf("target prod = %+v", cfg.Targets["prod"])
+	}
+}
+
+func TestDefaultListenPortIs22(t *testing.T) {
+	dir := t.TempDir()
+	authPath := writeAuthKey(t, dir, 0o600)
+	raw := fmt.Sprintf(`{
+  "tailscale": {
+    "auth_key_file": %q,
+    "allowed_tags": ["tag:muse-agent"]
+  },
+  "targets": {"local": {"type": "local"}}
+}`, authPath)
+	cfg, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if cfg.Tailscale.ListenPort != 22 {
+		t.Fatalf("default listen_port = %d, want 22", cfg.Tailscale.ListenPort)
 	}
 }
 
@@ -126,12 +145,12 @@ func TestParseRejectsUnknownAndInvalid(t *testing.T) {
 		body string
 	}{
 		{"unknown top", strings.Replace(valid, `"ssh_user": "agent",`, `"ssh_user": "agent", "extra": 1,`, 1)},
-		{"unknown tailscale", strings.Replace(valid, `"listen_port": 443`, `"listen_port": 443, "x": 1`, 1)},
+		{"unknown tailscale", strings.Replace(valid, `"listen_port": 22`, `"listen_port": 22, "x": 1`, 1)},
 		{"unknown target", strings.Replace(valid, `"destination": "deploy@prod.example"`, `"destination": "deploy@prod.example", "x": 1`, 1)},
 		{"multiple json", valid + `{}`},
 		{"missing targets", `{"tailscale":{"auth_key_file":` + fmt.Sprintf("%q", authPath) + `,"allowed_tags":["tag:a"]}}`},
 		{"empty allowed tags", strings.Replace(valid, `["tag:muse-agent"]`, `[]`, 1)},
-		{"invalid listen port", strings.Replace(valid, `"listen_port": 443`, `"listen_port": 70000`, 1)},
+		{"invalid listen port", strings.Replace(valid, `"listen_port": 22`, `"listen_port": 70000`, 1)},
 		{"invalid target name", strings.Replace(valid, `"prod":`, `"-bad":`, 1)},
 		{"local with destination", strings.Replace(valid, `"local": {"type": "local"}`, `"local": {"type": "local", "destination": "x"}`, 1)},
 		{"ssh missing destination", strings.Replace(valid, `"prod": {"type": "ssh", "destination": "deploy@prod.example"}`, `"prod": {"type": "ssh"}`, 1)},

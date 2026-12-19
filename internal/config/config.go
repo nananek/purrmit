@@ -16,7 +16,7 @@ import (
 
 const (
 	DefaultHostname           = "purrmit"
-	DefaultListenPort         = 443
+	DefaultListenPort         = 22
 	DefaultSSHUser            = "agent"
 	DefaultApprovalTimeoutSec = 600
 	DefaultExecTimeoutSec     = 300
