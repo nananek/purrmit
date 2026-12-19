@@ -66,6 +66,7 @@ type Model struct {
 	scroll    map[string]int
 	mode      mode
 	input     []rune
+	inputID   string
 	status    string
 	confirmID string
 	quit      bool
@@ -151,6 +152,10 @@ func (m *Model) HandleKey(k Key) {
 	if m.quit {
 		return
 	}
+	// Capture the item currently displayed before refreshing: a key must never
+	// be applied to a different item that became selected in the meantime.
+	displayedTab := m.active
+	displayedID := m.selected[displayedTab]
 	m.Refresh()
 	switch m.mode {
 	case modeInputReason, modeInputQuestion:
@@ -194,13 +199,13 @@ func (m *Model) HandleKey(k Key) {
 	case KeyPgDn:
 		m.scrollSelected(m.pageHeight())
 	case KeyCtrlC:
-		if m.active != TabRunning {
+		if displayedTab != TabRunning {
 			m.status = "実行中のコマンドを選択してください"
 			return
 		}
-		e, ok := m.selectedEntry()
+		e, ok := m.findRunning(displayedID)
 		if !ok {
-			m.status = "実行中のコマンドを選択してください"
+			m.status = "実行中のコマンドは終了しました"
 			return
 		}
 		if err := m.ctrl.Interrupt(e.ID, approval.SignalINT); err != nil {
@@ -217,14 +222,14 @@ func (m *Model) HandleKey(k Key) {
 			m.quit = true
 		}
 	case KeyRune:
-		m.handleNormalRune(k.Rune)
+		m.handleNormalRune(displayedTab, displayedID, k.Rune)
 	}
 }
 
-func (m *Model) handleNormalRune(r rune) {
+func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 	switch r {
 	case 'y':
-		e, ok := m.requirePending()
+		e, ok := m.requirePending(tab, id)
 		if !ok {
 			return
 		}
@@ -235,7 +240,7 @@ func (m *Model) handleNormalRune(r rune) {
 		}
 		m.Refresh()
 	case 'n':
-		e, ok := m.requirePending()
+		e, ok := m.requirePending(tab, id)
 		if !ok {
 			return
 		}
@@ -246,27 +251,31 @@ func (m *Model) handleNormalRune(r rune) {
 		}
 		m.Refresh()
 	case 'r':
-		if _, ok := m.requirePending(); !ok {
+		e, ok := m.requirePending(tab, id)
+		if !ok {
 			return
 		}
 		m.mode = modeInputReason
 		m.input = nil
+		m.inputID = e.ID
 		m.status = ""
 	case 'q':
-		if _, ok := m.requirePending(); !ok {
+		e, ok := m.requirePending(tab, id)
+		if !ok {
 			return
 		}
 		m.mode = modeInputQuestion
 		m.input = nil
+		m.inputID = e.ID
 		m.status = ""
 	case 'K':
-		if m.active != TabRunning {
+		if tab != TabRunning {
 			m.status = "実行中のコマンドを選択してください"
 			return
 		}
-		e, ok := m.selectedEntry()
+		e, ok := m.findRunning(id)
 		if !ok {
-			m.status = "実行中のコマンドを選択してください"
+			m.status = "実行中のコマンドは終了しました"
 			return
 		}
 		m.mode = modeConfirmKill
@@ -278,14 +287,42 @@ func (m *Model) handleNormalRune(r rune) {
 	}
 }
 
-func (m *Model) requirePending() (approval.Entry, bool) {
-	if m.active != TabPending {
+func (m *Model) findPending(id string) (approval.Entry, bool) {
+	if id == "" {
+		return approval.Entry{}, false
+	}
+	for _, e := range m.pending {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return approval.Entry{}, false
+}
+
+func (m *Model) findRunning(id string) (approval.Entry, bool) {
+	if id == "" {
+		return approval.Entry{}, false
+	}
+	for _, e := range m.running {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return approval.Entry{}, false
+}
+
+func (m *Model) requirePending(tab Tab, id string) (approval.Entry, bool) {
+	if tab != TabPending || m.active != TabPending {
 		m.status = "待ちリクエストを選択してください"
 		return approval.Entry{}, false
 	}
-	e, ok := m.selectedEntry()
-	if !ok {
+	if id == "" {
 		m.status = "待ちリクエストがありません"
+		return approval.Entry{}, false
+	}
+	e, ok := m.findPending(id)
+	if !ok {
+		m.status = "選択中のリクエストは終了しました"
 		return approval.Entry{}, false
 	}
 	return e, true
@@ -296,6 +333,7 @@ func (m *Model) handleInputKey(k Key) {
 	case KeyEsc, KeyCtrlC:
 		m.mode = modeNormal
 		m.input = nil
+		m.inputID = ""
 		m.status = "取り消しました"
 	case KeyBackspace:
 		if len(m.input) > 0 {
@@ -304,15 +342,12 @@ func (m *Model) handleInputKey(k Key) {
 		m.status = ""
 	case KeyEnter:
 		text := string(m.input)
-		var e approval.Entry
-		ok := false
-		if m.active == TabPending {
-			e, ok = m.selectedEntry()
-		}
+		e, ok := m.findPending(m.inputID)
 		if !ok {
 			m.mode = modeNormal
 			m.input = nil
-			m.status = "待ちリクエストがありません"
+			m.inputID = ""
+			m.status = "選択中のリクエストは終了しました"
 			return
 		}
 		if m.mode == modeInputQuestion {
@@ -326,6 +361,7 @@ func (m *Model) handleInputKey(k Key) {
 			}
 			m.mode = modeNormal
 			m.input = nil
+			m.inputID = ""
 			m.status = "質問を送りました"
 			m.Refresh()
 			return
@@ -336,6 +372,7 @@ func (m *Model) handleInputKey(k Key) {
 		}
 		m.mode = modeNormal
 		m.input = nil
+		m.inputID = ""
 		m.status = "拒否しました"
 		m.Refresh()
 	case KeyRune:

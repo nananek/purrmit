@@ -521,6 +521,55 @@ func TestModelDecisionsInputAndConfirm(t *testing.T) {
 	}
 }
 
+func TestModelDoesNotRetargetDecisionAfterSelectionDisappears(t *testing.T) {
+	t.Run("allow", func(t *testing.T) {
+		ctrl := &fakeController{pending: []approval.Entry{testEntry("A"), testEntry("B")}}
+		m := NewModel(ctrl, fixedNow)
+		m.Refresh()
+		if m.selected[TabPending] != "A" {
+			t.Fatalf("selected = %q", m.selected[TabPending])
+		}
+		ctrl.mu.Lock()
+		ctrl.pending = []approval.Entry{testEntry("B")}
+		ctrl.mu.Unlock()
+		m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+		if len(ctrl.decisions) != 0 {
+			t.Fatalf("decision retargeted to another request: %+v", ctrl.decisions)
+		}
+		if !strings.Contains(m.status, "終了") {
+			t.Fatalf("status = %q", m.status)
+		}
+	})
+
+	t.Run("input", func(t *testing.T) {
+		ctrl := &fakeController{pending: []approval.Entry{testEntry("A"), testEntry("B")}}
+		m := NewModel(ctrl, fixedNow)
+		m.Refresh()
+		m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
+		ctrl.mu.Lock()
+		ctrl.pending = []approval.Entry{testEntry("B")}
+		ctrl.mu.Unlock()
+		m.HandleKey(Key{Kind: KeyRune, Rune: 'n'})
+		m.HandleKey(Key{Kind: KeyEnter})
+		if len(ctrl.decisions) != 0 {
+			t.Fatalf("input decision retargeted to another request: %+v", ctrl.decisions)
+		}
+	})
+
+	t.Run("interrupt", func(t *testing.T) {
+		ctrl := &fakeController{running: []approval.Entry{sshEntry("R1"), sshEntry("R2")}}
+		m := NewModel(ctrl, fixedNow)
+		m.HandleKey(Key{Kind: KeyTab})
+		ctrl.mu.Lock()
+		ctrl.running = []approval.Entry{sshEntry("R2")}
+		ctrl.mu.Unlock()
+		m.HandleKey(Key{Kind: KeyCtrlC})
+		if len(ctrl.interrupts) != 0 {
+			t.Fatalf("interrupt retargeted to another request: %+v", ctrl.interrupts)
+		}
+	})
+}
+
 func TestModelHelpOverlayAndErrors(t *testing.T) {
 	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
 	m := NewModel(ctrl, fixedNow)
