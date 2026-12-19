@@ -766,6 +766,7 @@ func TestFileCommandDetail(t *testing.T) {
 	e.Command = "edit /tmp/work/app.conf"
 	e.Path = "/tmp/work/app.conf"
 	e.Content = "key = new\n"
+	e.OldContent = "key = old\n"
 	e.ExpectedSHA256 = strings.Repeat("a", 64)
 	rows := buildDetailRows(e, false, fixedNow(), 78, 1)
 	var texts []string
@@ -778,8 +779,9 @@ func TestFileCommandDetail(t *testing.T) {
 		"path: /tmp/work/app.conf",
 		"現在の内容の SHA-256 (expected_sha256):",
 		strings.Repeat("a", 64),
-		"新しい内容全文:",
-		"1 | key = new",
+		"差分（- 現在の内容 / + 編集後の内容）:",
+		"- key = old",
+		"+ key = new",
 		"一致しない場合は書き込みません",
 	} {
 		if !strings.Contains(joined, want) {
@@ -788,6 +790,16 @@ func TestFileCommandDetail(t *testing.T) {
 	}
 	if strings.Contains(joined, "実行されるコマンド全文") {
 		t.Fatalf("edit detail must not show a shell command:\n%s", joined)
+	}
+	// Removed lines are red and added lines are green, sign included.
+	for _, row := range rows {
+		text := row.text()
+		if strings.HasPrefix(text, "- ") && row.segments[0].attr != AttrBold|AttrRed {
+			t.Fatalf("removed line attr = %v, want bold red: %q", row.segments[0].attr, text)
+		}
+		if strings.HasPrefix(text, "+ ") && row.segments[0].attr != AttrBold|AttrGreen {
+			t.Fatalf("added line attr = %v, want bold green: %q", row.segments[0].attr, text)
+		}
 	}
 
 	e.Kind = "create"

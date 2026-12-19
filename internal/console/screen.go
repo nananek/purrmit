@@ -11,6 +11,8 @@ const (
 	AttrNormal Attr = 0
 	AttrBold   Attr = 1 << iota
 	AttrReverse
+	AttrGreen
+	AttrRed
 )
 
 type Cell struct {
@@ -168,6 +170,12 @@ func (s *Screen) ANSI() string {
 				}
 				if c.Attr&AttrReverse != 0 {
 					b.WriteString("\x1b[7m")
+				}
+				if c.Attr&AttrGreen != 0 {
+					b.WriteString("\x1b[92m")
+				}
+				if c.Attr&AttrRed != 0 {
+					b.WriteString("\x1b[91m")
 				}
 				cur = c.Attr
 			}

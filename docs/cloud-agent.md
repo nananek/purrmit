@@ -60,6 +60,7 @@ EOF
 | --- | --- | --- | --- |
 | `path` | 3 種類すべて | 必須 | 対象ファイルのパス。4096 バイトまで。制御文字と NUL 文字は拒否される。相対パスは `cwd`（省略時はターゲットの既定値。SSH ターゲットでどちらもなければログイン先のホームディレクトリ）からの相対パス |
 | `content` | `create` / `edit` | 必須 | 新しい内容の全文。UTF-8 テキストで、NUL 文字は使えない。256 KiB まで。空文字列も可 |
+| `old_content` | `edit` | 必須 | 現在の内容の全文。`fetch` で読んだバイト列をそのまま入れる。UTF-8 テキストで 256 KiB まで。空文字列も可。SHA-256 が `expected_sha256` と一致しない場合は拒否される |
 | `expected_sha256` | `edit` | 必須 | 現在の内容の SHA-256。小文字の 16 進 64 文字 |
 | `mode` | `create` | 任意 | 新しいファイルの権限。`"0644"` のような 8 進文字列で、`0000`〜`0777`。省略時は `0644` |
 
@@ -105,7 +106,9 @@ EOF
 
 1. `fetch` で現在の内容を読む。
 2. 受け取ったバイト列について、自分で SHA-256 を計算する。purrmit やシェルコマンドに計算させた値を写すのではなく、手元で独立に計算してください。
-3. 新しい内容の全文と、手順 2 のハッシュを `expected_sha256` に入れて `edit` を送る。
+3. 現在の内容の全文を `old_content` に、新しい内容の全文を `content` に、手順 2 のハッシュを `expected_sha256` に入れて `edit` を送る。
+
+認可画面には、`old_content` と `content` の差分が表示されます。削除される行は赤、追加される行は緑です。`old_content` の SHA-256 が `expected_sha256` と一致しないリクエストは受け付けられません。これにより、画面に出る差分は、実行時にハッシュが照合される現在の内容に対する差分であることが保証されます。
 
 ```sh
 ssh -T -p 22 agent@purrmit.<tailnet>.ts.net edit <<'EOF'
@@ -115,6 +118,7 @@ ssh -T -p 22 agent@purrmit.<tailnet>.ts.net edit <<'EOF'
   "cwd": "/srv/app",
   "path": "app.conf",
   "content": "key = 2\n",
+  "old_content": "key = 1\n",
   "expected_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 }
 EOF

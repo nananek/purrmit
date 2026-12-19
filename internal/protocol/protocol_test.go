@@ -221,7 +221,6 @@ func TestQuestionAndReasonValidation(t *testing.T) {
 }
 
 func TestValidateFileKinds(t *testing.T) {
-	hash := strings.Repeat("0123456789abcdef", 4)
 
 	res, perr := ValidateKind([]byte(`{"explanation":"設定を読む","target":"local","path":"app.conf"}`), KindFetch, defaultOpts())
 	if perr != nil {
@@ -250,11 +249,11 @@ func TestValidateFileKinds(t *testing.T) {
 		t.Fatalf("create snapshot = %+v", res.Snapshot)
 	}
 
-	res, perr = ValidateKind([]byte(`{"explanation":"直す","target":"prod","path":"/srv/app.conf","content":"new\n","expected_sha256":"`+hash+`"}`), KindEdit, defaultOpts())
+	res, perr = ValidateKind([]byte(`{"explanation":"直す","target":"prod","path":"/srv/app.conf","content":"new\n","old_content":"old\n","expected_sha256":"01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee"}`), KindEdit, defaultOpts())
 	if perr != nil {
 		t.Fatalf("edit: %v", perr)
 	}
-	if res.Snapshot.ExpectedSHA256 != hash {
+	if res.Snapshot.ExpectedSHA256 != "01d09d19c2139a46aebfb577780d123d7396e97201bc7ead210a2ebff8239dee" || res.Snapshot.OldContent != "old\n" {
 		t.Fatalf("edit snapshot = %+v", res.Snapshot)
 	}
 }
@@ -278,6 +277,9 @@ func TestValidateFileKindErrors(t *testing.T) {
 		{"edit short hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"abc"}`},
 		{"edit uppercase hash", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + strings.Repeat("A", 64) + `"}`},
 		{"edit with mode", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `","mode":"0644"}`},
+		{"edit missing old content", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","expected_sha256":"` + hash + `"}`},
+		{"edit old content hash mismatch", KindEdit, `{"explanation":"a","target":"local","path":"x","content":"y","old_content":"old\n","expected_sha256":"` + hash + `"}`},
+		{"create with old content", KindCreate, `{"explanation":"a","target":"local","path":"x","content":"y","old_content":"old\n"}`},
 		{"path directory", KindFetch, `{"explanation":"a","target":"local","path":"/tmp/"}`},
 		{"path root", KindFetch, `{"explanation":"a","target":"local","path":"/"}`},
 		{"path dotdot", KindFetch, `{"explanation":"a","target":"local","path":".."}`},

@@ -81,15 +81,20 @@ type Error struct {
 func (e *Error) Error() string { return e.Message }
 
 // Snapshot is the normalized, immutable form of a validated request.
-// Command is set for KindCommand; Path, Content, ExpectedSHA256 and Mode
-// are set for the file kinds as applicable.
+// Command is set for KindCommand; Path, Content, OldContent,
+// ExpectedSHA256 and Mode are set for the file kinds as applicable.
 type Snapshot struct {
-	Kind           string `json:"kind"`
-	Explanation    string `json:"explanation"`
-	Target         string `json:"target"`
-	Command        string `json:"command,omitempty"`
-	Path           string `json:"path,omitempty"`
-	Content        string `json:"content,omitempty"`
+	Kind        string `json:"kind"`
+	Explanation string `json:"explanation"`
+	Target      string `json:"target"`
+	Command     string `json:"command,omitempty"`
+	Path        string `json:"path,omitempty"`
+	Content     string `json:"content,omitempty"`
+	// OldContent is the current content of an edit target, as fetched
+	// by the agent. Its SHA-256 must equal ExpectedSHA256, which binds
+	// the diff shown for approval to the content whose hash is
+	// verified again at execution time.
+	OldContent     string `json:"old_content,omitempty"`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty"`
 	Mode           int    `json:"mode,omitempty"`
 	Cwd            string `json:"cwd"`
@@ -287,6 +292,7 @@ func allowedFields(kind string) map[string]bool {
 	case KindEdit:
 		fields["path"] = true
 		fields["content"] = true
+		fields["old_content"] = true
 		fields["expected_sha256"] = true
 	}
 	return fields
@@ -365,6 +371,24 @@ func validateFileFields(fields map[string]json.RawMessage, snap *Snapshot) *Erro
 			return invalid("expected_sha256 must be 64 lowercase hex characters")
 		}
 		snap.ExpectedSHA256 = expected
+		old, ok, err := stringField(fields, "old_content")
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return invalid("old_content is required for edit; fetch the file first and send its current content")
+		}
+		if len(old) > MaxFileBytes {
+			return invalid(fmt.Sprintf("old_content must be at most %d bytes", MaxFileBytes))
+		}
+		if !utf8.ValidString(old) || strings.IndexByte(old, 0) >= 0 {
+			return invalid("old_content must be UTF-8 text without NUL")
+		}
+		sum := sha256.Sum256([]byte(old))
+		if hex.EncodeToString(sum[:]) != expected {
+			return invalid("old_content does not hash to expected_sha256; fetch the file again and recompute the hash")
+		}
+		snap.OldContent = old
 	}
 	return nil
 }
@@ -491,6 +515,7 @@ func CanonicalJSON(s Snapshot) []byte {
 		Command        string `json:"command"`
 		Path           string `json:"path"`
 		Content        string `json:"content"`
+		OldContent     string `json:"old_content"`
 		ExpectedSHA256 string `json:"expected_sha256"`
 		Mode           int    `json:"mode"`
 		Cwd            string `json:"cwd"`
@@ -502,6 +527,7 @@ func CanonicalJSON(s Snapshot) []byte {
 		Command:        s.Command,
 		Path:           s.Path,
 		Content:        s.Content,
+		OldContent:     s.OldContent,
 		ExpectedSHA256: s.ExpectedSHA256,
 		Mode:           s.Mode,
 		Cwd:            s.Cwd,

@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -814,16 +816,22 @@ func TestSSHFileCommands(t *testing.T) {
 		t.Fatalf("fetch status=%d out=%q", status, stdoutText(events))
 	}
 
-	// edit with a stale hash is refused and leaves the file alone.
+	// The file changes after the agent fetched it. An edit based on
+	// the fetched content is refused and leaves the file alone.
+	if err := os.WriteFile(filepath.Join(dir, "app.conf"), []byte("key = changed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("key = 1\n"))
 	events, status = run("edit", body(map[string]any{
 		"path": "app.conf", "content": "key = 2\n",
-		"expected_sha256": strings.Repeat("0", 64),
+		"old_content":     "key = 1\n",
+		"expected_sha256": hex.EncodeToString(sum[:]),
 	}))
 	if status == 0 || !strings.Contains(stderrText(events), "sha256 mismatch") {
 		t.Fatalf("stale edit status=%d stderr=%q", status, stderrText(events))
 	}
 	data, err := os.ReadFile(filepath.Join(dir, "app.conf"))
-	if err != nil || string(data) != "key = 1\n" {
+	if err != nil || string(data) != "key = changed\n" {
 		t.Fatalf("file after stale edit = %q, %v", data, err)
 	}
 }

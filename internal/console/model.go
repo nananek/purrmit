@@ -981,11 +981,23 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 			add("※ 現在の内容の SHA-256 が上と一致しない場合は書き込みません")
 		}
 		blank()
-		add("新しい内容全文:")
-		if e.Content == "" {
-			add("(空のファイル)")
+		if e.Kind == protocol.KindEdit {
+			add("差分（- 現在の内容 / + 編集後の内容）:")
+			if e.OldContent == e.Content {
+				add("(内容は変わりません)")
+			} else {
+				rows = append(rows, formatDiffRows(e.OldContent, e.Content, width)...)
+				if strings.HasSuffix(e.OldContent, "\n") != strings.HasSuffix(e.Content, "\n") {
+					add("※ 末尾の改行の有無が変わります")
+				}
+			}
 		} else {
-			rows = append(rows, formatNumberedRows(e.Content, width)...)
+			add("新しい内容全文:")
+			if e.Content == "" {
+				add("(空のファイル)")
+			} else {
+				rows = append(rows, formatNumberedRows(e.Content, width)...)
+			}
 		}
 	default:
 		add("実行されるコマンド全文:")

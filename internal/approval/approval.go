@@ -61,6 +61,7 @@ type Entry struct {
 	Command        string
 	Path           string
 	Content        string
+	OldContent     string
 	ExpectedSHA256 string
 	Mode           int
 	TimeoutSec     int
@@ -193,6 +194,7 @@ func (q *Queue) Submit(sub Submission) (*Pending, error) {
 		Command:        sub.ExecCommand,
 		Path:           sub.Snapshot.Path,
 		Content:        sub.Snapshot.Content,
+		OldContent:     sub.Snapshot.OldContent,
 		ExpectedSHA256: sub.Snapshot.ExpectedSHA256,
 		Mode:           sub.Snapshot.Mode,
 		TimeoutSec:     sub.Snapshot.TimeoutSec,
