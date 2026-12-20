@@ -1030,6 +1030,20 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 			rows = append(rows, plainRow(line))
 		}
 	}
+	addCwd := func(value string) {
+		const label = "cwd: "
+		wrapped := LayoutNumbered(value, width-len(label))
+		for i, r := range wrapped {
+			prefix := label
+			if i > 0 {
+				prefix = strings.Repeat(" ", len(label))
+			}
+			rows = append(rows, detailRow{segments: []detailSegment{
+				{text: prefix, attr: AttrNormal},
+				{text: r.Text, attr: AttrBold},
+			}})
+		}
+	}
 	blank := func() { rows = append(rows, plainRow("")) }
 	tags := strings.Join(e.Peer.Tags, ", ")
 	if tags == "" {
@@ -1068,7 +1082,7 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 		} else {
 			add("※ local は手元のファイルや接続したデバイスを使えるコマンドです")
 		}
-		add("cwd: " + e.Cwd)
+		addCwd(e.Cwd)
 	} else {
 		portInfo := "既定ポート"
 		if e.Target.Port != 0 {
@@ -1076,9 +1090,9 @@ func buildDetailRows(e approval.Entry, running bool, now time.Time, width, pendi
 		}
 		add(fmt.Sprintf("実行場所: SSH ターゲット %s (%s, %s)", e.TargetName, e.Target.Destination, portInfo))
 		if e.Cwd == "" {
-			add("cwd: (指定なし: ログイン先のホームディレクトリ)")
+			addCwd("(指定なし: ログイン先のホームディレクトリ)")
 		} else {
-			add("cwd: " + e.Cwd)
+			addCwd(e.Cwd)
 		}
 	}
 	blank()
