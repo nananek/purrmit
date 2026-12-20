@@ -162,6 +162,8 @@ parseLoop:
 
 // mouseKey decodes an xterm mouse button code. Coordinates are 1-based as
 // reported by the terminal; the returned event uses 0-based cell positions.
+// release is the SGR final 'm'; the legacy form has no final and reports
+// release as button 3.
 func mouseKey(code, x, y int, release bool) Key {
 	if x < 1 || y < 1 {
 		return Key{Kind: KeyOther}
@@ -175,9 +177,18 @@ func mouseKey(code, x, y int, release bool) Key {
 	ev := MouseEvent{
 		X:         x - 1,
 		Y:         y - 1,
-		Release:   release,
-		Drag:      code&32 != 0,
 		Modifiers: code & (4 | 8 | 16),
+	}
+	button := func() MouseButton {
+		switch code & 3 {
+		case 0:
+			return MouseLeft
+		case 1:
+			return MouseMiddle
+		case 2:
+			return MouseRight
+		}
+		return MouseNone
 	}
 	switch {
 	case code&64 != 0:
@@ -191,28 +202,33 @@ func mouseKey(code, x, y int, release bool) Key {
 		case 3:
 			ev.Button = MouseWheelRight
 		}
-		ev.Release = false
-		ev.Drag = false
+	case release:
+		// SGR reports a release with the final 'm' and the button that
+		// was released. Button 3 does not name one.
+		ev.Button = button()
+		ev.Release = true
+	case code&3 == 3 && code&32 != 0:
+		// Any-event tracking reports motion without a held button as
+		// button 3 plus the drag bit (32). It is a move, not the legacy
+		// release, which has no drag bit.
+		ev.Button = MouseNone
+		ev.Motion = true
+	case code&3 == 3:
+		// Legacy reporting uses button 3 for release and does not say
+		// which button was released.
+		ev.Button = MouseNone
+		ev.Release = true
+	case code&32 != 0:
+		ev.Button = button()
+		ev.Drag = true
 	default:
-		switch code & 3 {
-		case 0:
-			ev.Button = MouseLeft
-		case 1:
-			ev.Button = MouseMiddle
-		case 2:
-			ev.Button = MouseRight
-		case 3:
-			// Legacy reporting uses button 3 for release and does not
-			// say which button was released.
-			ev.Button = MouseNone
-			ev.Release = true
-		}
+		ev.Button = button()
 	}
 	return Key{Kind: KeyMouse, Mouse: ev}
 }
 
 // parseSGRMouse parses the SGR (1006) mouse form: ESC [ < Cb ; Cx ; Cy M/m.
-// The final 'M' is a press (or wheel) and 'm' is a release.
+// The final 'M' is a press, motion or wheel and 'm' is a release.
 func parseSGRMouse(seq string) (Key, bool) {
 	if len(seq) < 2 || seq[0] != '<' {
 		return Key{}, false
@@ -266,12 +282,13 @@ func mapCSI(seq string) Key {
 }
 
 const (
-	// Alternate screen, normal mouse tracking (1000) with SGR coordinates
-	// (1006), hidden cursor. Mouse tracking is turned off again before
-	// leaving the alternate screen so the shell never receives mouse
-	// reports as input.
-	enterScreenSeq = "\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[2J"
-	leaveScreenSeq = "\x1b[0m\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[2J\x1b[H"
+	// Alternate screen, normal mouse tracking (1000) plus any-event
+	// tracking (1003) for hover, with SGR coordinates (1006), hidden
+	// cursor. Mouse tracking is turned off again before leaving the
+	// alternate screen so the shell never receives mouse reports as
+	// input.
+	enterScreenSeq = "\x1b[?1049h\x1b[?1000h\x1b[?1003h\x1b[?1006h\x1b[?25l\x1b[2J"
+	leaveScreenSeq = "\x1b[0m\x1b[?1006l\x1b[?1003l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[2J\x1b[H"
 )
 
 // leaveTerminal restores the screen and terminal mode unconditionally.

@@ -34,6 +34,38 @@ type mouseButton struct {
 	action mouseAction
 }
 
+type hoverKind int
+
+const (
+	hoverNone hoverKind = iota
+	hoverButton
+	hoverTab
+	hoverRow
+)
+
+// hoverTarget is what the pointer rests on. It is only for the underline
+// in the screen: hovering never changes the selection, the mode or a
+// decision.
+type hoverTarget struct {
+	kind   hoverKind
+	action mouseAction
+	mode   mode
+	tab    Tab
+	id     string
+}
+
+func (m *Model) hoverOnButton(action mouseAction) bool {
+	return m.hover.kind == hoverButton && m.hover.mode == m.mode && m.hover.action == action
+}
+
+func (m *Model) hoverOnTab(tab Tab) bool {
+	return m.hover.kind == hoverTab && m.hover.mode == m.mode && m.hover.tab == tab
+}
+
+func (m *Model) hoverOnRow(id string) bool {
+	return m.hover.kind == hoverRow && m.hover.mode == m.mode && m.hover.tab == m.active && m.hover.id == id
+}
+
 // buttons returns the clickable buttons shown in the bottom line for the
 // current mode and tab. The labels keep the key that does the same
 // thing, so the keyboard operation stays discoverable.
@@ -141,9 +173,9 @@ func (m *Model) listStart(l layout) int {
 
 func (m *Model) handleMouse(ev MouseEvent) {
 	// Modified clicks belong to the terminal (Shift+drag selects text,
-	// Ctrl+wheel zooms in many terminals), and drag/motion reports are
-	// not used. Middle and right buttons do nothing.
-	if ev.Modifiers != 0 || ev.Drag {
+	// Ctrl+wheel zooms in many terminals), so they are ignored. Middle
+	// and right buttons do nothing.
+	if ev.Modifiers != 0 {
 		return
 	}
 	w, h := m.dims()
@@ -155,6 +187,14 @@ func (m *Model) handleMouse(ev MouseEvent) {
 	displayedID := m.selected[displayedTab]
 	m.Refresh()
 	l := layoutForTop(w, h, m.topRows())
+
+	// Motion without a button and a drag both only move the hover
+	// underline. A drag must not cancel the armed press or act on a
+	// release, so it stops here.
+	if ev.Motion || ev.Drag {
+		m.hover = m.hoverAt(ev.X, ev.Y, l)
+		return
+	}
 
 	switch ev.Button {
 	case MouseWheelUp, MouseWheelDown:
@@ -172,6 +212,31 @@ func (m *Model) handleMouse(ev MouseEvent) {
 			m.handleMouseRelease(ev, l)
 		}
 	}
+}
+
+// hoverAt returns the hover target under the given cell, using the same
+// geometry as the click targets.
+func (m *Model) hoverAt(x, y int, l layout) hoverTarget {
+	if action, ok := m.buttonAt(x, y, l); ok {
+		return hoverTarget{kind: hoverButton, action: action, mode: m.mode}
+	}
+	if y == l.tabY {
+		pending, running := m.tabRanges()
+		switch {
+		case x >= pending[0] && x < pending[1]:
+			return hoverTarget{kind: hoverTab, mode: m.mode, tab: TabPending}
+		case x >= running[0] && x < running[1]:
+			return hoverTarget{kind: hoverTab, mode: m.mode, tab: TabRunning}
+		}
+	}
+	if y >= l.listTop && y < l.listTop+l.listRows {
+		list := m.entriesFor(m.active)
+		i := m.listStart(l) + (y - l.listTop)
+		if i >= 0 && i < len(list) {
+			return hoverTarget{kind: hoverRow, mode: m.mode, tab: m.active, id: list[i].ID}
+		}
+	}
+	return hoverTarget{}
 }
 
 func (m *Model) handleWheel(ev MouseEvent, l layout) {
