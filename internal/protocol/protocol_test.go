@@ -151,7 +151,7 @@ func TestEventEncoding(t *testing.T) {
 		v    any
 		want map[string]any
 	}{
-		{"pending", NewPending("abc", "2026-12-19T10:30:00Z"), map[string]any{"event": "pending", "id": "abc", "expires_at": "2026-12-19T10:30:00Z"}},
+		{"pending", NewPending("abc", "2026-12-19T10:30:00Z"), map[string]any{"event": "pending", "id": "abc", "expires_at": "2026-12-19T10:30:00Z", "guide": ShortGuide}},
 		{"approved", NewApproved("abc"), map[string]any{"event": "approved", "id": "abc"}},
 		{"denied", NewDenied("abc", "理由"), map[string]any{"event": "denied", "id": "abc", "reason": "理由"}},
 		{"question", NewQuestion("abc", "なぜ？"), map[string]any{"event": "question", "id": "abc", "question": "なぜ？"}},
@@ -159,7 +159,7 @@ func TestEventEncoding(t *testing.T) {
 		{"stdout", NewData("stdout", []byte("hello\n")), map[string]any{"event": "stdout", "data": base64.StdEncoding.EncodeToString([]byte("hello\n"))}},
 		{"stderr", NewData("stderr", []byte("err")), map[string]any{"event": "stderr", "data": base64.StdEncoding.EncodeToString([]byte("err"))}},
 		{"exit", NewExit(3, true), map[string]any{"event": "exit", "code": float64(3), "timed_out": true}},
-		{"error", NewError(CodeBusy, "too many"), map[string]any{"event": "error", "code": "busy", "message": "too many"}},
+		{"error", NewError(CodeBusy, "too many"), map[string]any{"event": "error", "code": "busy", "message": "too many", "guide": ShortGuide}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,6 +190,66 @@ func TestEventEncoding(t *testing.T) {
 	}
 	if buf.Len() == 0 || !bytes.HasSuffix(buf.Bytes(), []byte("\n")) {
 		t.Fatalf("WriteEvent output = %q", buf.String())
+	}
+}
+
+func TestHelloEventEncoding(t *testing.T) {
+	targets := []HelloTarget{
+		{Name: "local", Type: "local"},
+		{Name: "prod", Type: "ssh", Cwd: "/srv/app"},
+	}
+	ev := NewHello("ガイド本文", targets, HelloLimits{DefaultExecTimeoutSec: 300, MaxExecTimeoutSec: 3600})
+	b, err := EncodeEvent(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["event"] != "hello" || got["guide"] != "ガイド本文" {
+		t.Fatalf("hello event = %v", got)
+	}
+	limits, ok := got["limits"].(map[string]any)
+	if !ok || limits["default_exec_timeout_sec"] != float64(300) || limits["max_exec_timeout_sec"] != float64(3600) {
+		t.Fatalf("limits = %v", got["limits"])
+	}
+	gotTargets, ok := got["targets"].([]any)
+	if !ok || len(gotTargets) != 2 {
+		t.Fatalf("targets = %v", got["targets"])
+	}
+	first, _ := gotTargets[0].(map[string]any)
+	if first["name"] != "local" || first["type"] != "local" {
+		t.Fatalf("first target = %v", gotTargets[0])
+	}
+	if _, has := first["cwd"]; has {
+		t.Fatalf("target without cwd must omit the field: %v", first)
+	}
+	second, _ := gotTargets[1].(map[string]any)
+	if second["name"] != "prod" || second["type"] != "ssh" || second["cwd"] != "/srv/app" {
+		t.Fatalf("second target = %v", gotTargets[1])
+	}
+	if _, has := second["destination"]; has {
+		t.Fatalf("hello targets must not expose destinations: %v", second)
+	}
+	if _, has := second["port"]; has {
+		t.Fatalf("hello targets must not expose ports: %v", second)
+	}
+}
+
+func TestHelloGuideMentionsEssentials(t *testing.T) {
+	for _, want := range []string{
+		"hello", "request", "fetch", "create", "edit",
+		"explanation", "target", "cwd", "timeout_sec",
+		"command", "path", "content", "mode", "patch", "expected_sha256",
+		"sed", "redirection", "approval", "docs/cloud-agent.md",
+	} {
+		if !strings.Contains(HelloGuide, want) {
+			t.Fatalf("guide does not mention %q", want)
+		}
+	}
+	if strings.TrimSpace(ShortGuide) == "" {
+		t.Fatal("short guide must not be blank")
 	}
 }
 

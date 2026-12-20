@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sort"
 	"sync"
 	"time"
 
@@ -20,6 +21,11 @@ const (
 	DefaultAuthTimeout    = 10 * time.Second
 	DefaultRequestTimeout = 30 * time.Second
 )
+
+// unknownExecMessage is returned for an exec command that is neither
+// hello nor a known request kind. It lists the usable kinds and does not
+// echo the input command.
+const unknownExecMessage = "unknown exec command: use hello, request, fetch, create, or edit"
 
 type Config struct {
 	Listener              net.Listener
@@ -272,7 +278,7 @@ func (s *Server) handleSession(session ssh.Channel, requests <-chan *ssh.Request
 			var payload struct {
 				Command string
 			}
-			if err := ssh.Unmarshal(req.Payload, &payload); err != nil || !protocol.IsKind(payload.Command) {
+			if err := ssh.Unmarshal(req.Payload, &payload); err != nil {
 				if req.WantReply {
 					_ = req.Reply(false, nil)
 				}
@@ -283,10 +289,45 @@ func (s *Server) handleSession(session ssh.Channel, requests <-chan *ssh.Request
 					return
 				}
 			}
-			s.processRequest(session, raw, connClosed, timer, peer, payload.Command)
+			switch {
+			case payload.Command == protocol.KindHello:
+				// hello needs no approval and reads no stdin: it only
+				// returns the guide, the targets and the limits.
+				_ = writeEvent(session, s.helloEvent())
+				sendExitStatus(session, 0)
+			case protocol.IsKind(payload.Command):
+				s.processRequest(session, raw, connClosed, timer, peer, payload.Command)
+			default:
+				_ = writeEvent(session, protocol.NewError(protocol.CodeInvalidRequest, unknownExecMessage))
+				sendExitStatus(session, 1)
+			}
 			return
 		}
 	}
+}
+
+// helloEvent builds the response to exec hello. Target names are sorted,
+// and SSH destinations and ports are not included: the agent does not
+// need them.
+func (s *Server) helloEvent() protocol.HelloEvent {
+	names := make([]string, 0, len(s.cfg.Targets))
+	for name := range s.cfg.Targets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	targets := make([]protocol.HelloTarget, 0, len(names))
+	for _, name := range names {
+		target := s.cfg.Targets[name]
+		targets = append(targets, protocol.HelloTarget{
+			Name: name,
+			Type: target.Type,
+			Cwd:  target.Cwd,
+		})
+	}
+	return protocol.NewHello(protocol.HelloGuide, targets, protocol.HelloLimits{
+		DefaultExecTimeoutSec: s.cfg.DefaultExecTimeoutSec,
+		MaxExecTimeoutSec:     s.cfg.MaxExecTimeoutSec,
+	})
 }
 
 type readResult struct {

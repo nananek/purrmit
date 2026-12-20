@@ -104,7 +104,7 @@ func (c ConnectionInfo) sshTarget() string {
 }
 
 func (c ConnectionInfo) sshCommand() string {
-	return fmt.Sprintf("ssh -T -p %d %s request", c.SSHPort, c.sshTarget())
+	return fmt.Sprintf("ssh -T -p %d %s hello", c.SSHPort, c.sshTarget())
 }
 
 func abbreviateHome(path, home string) string {
@@ -656,8 +656,6 @@ func (m *Model) connectionLines() []string {
 		"running as: " + Sanitize(m.conn.ExecutionHost),
 		"default cwd: " + Sanitize(cwd),
 		"command to connect: " + Sanitize(m.conn.sshCommand()),
-		"commands: request=shell, fetch=read, create=new file, edit=patch after fetch",
-		"files: use create/edit, not sed/redirection. guide: docs/cloud-agent.md",
 	}
 }
 

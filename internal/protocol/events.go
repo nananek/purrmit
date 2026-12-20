@@ -14,6 +14,7 @@ type PendingEvent struct {
 	Event     string `json:"event"`
 	ID        string `json:"id"`
 	ExpiresAt string `json:"expires_at"`
+	Guide     string `json:"guide"`
 }
 
 type ApprovedEvent struct {
@@ -54,10 +55,11 @@ type ErrorEvent struct {
 	Event   string `json:"event"`
 	Code    string `json:"code"`
 	Message string `json:"message"`
+	Guide   string `json:"guide"`
 }
 
 func NewPending(id, expiresAt string) PendingEvent {
-	return PendingEvent{Event: "pending", ID: id, ExpiresAt: expiresAt}
+	return PendingEvent{Event: "pending", ID: id, ExpiresAt: expiresAt, Guide: ShortGuide}
 }
 
 func NewApproved(id string) ApprovedEvent {
@@ -85,7 +87,7 @@ func NewExit(code int, timedOut bool) ExitEvent {
 }
 
 func NewError(code, message string) ErrorEvent {
-	return ErrorEvent{Event: "error", Code: code, Message: message}
+	return ErrorEvent{Event: "error", Code: code, Message: message, Guide: ShortGuide}
 }
 
 // EncodeEvent encodes one event as a single NDJSON line without HTML escaping.

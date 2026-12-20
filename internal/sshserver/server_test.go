@@ -319,6 +319,9 @@ func TestSSHAllowExecStreamsEventsAndExitStatus(t *testing.T) {
 	if len(pend["id"].(string)) != 32 {
 		t.Fatalf("pending id = %v", pend["id"])
 	}
+	if pend["guide"] != protocol.ShortGuide {
+		t.Fatalf("pending guide = %v", pend["guide"])
+	}
 	if _, err := time.Parse(time.RFC3339, pend["expires_at"].(string)); err != nil {
 		t.Fatalf("expires_at = %v: %v", pend["expires_at"], err)
 	}
@@ -434,19 +437,116 @@ func TestSSHRejectsShellPTYSubsystemAndWrongExec(t *testing.T) {
 	}
 	_ = s3.Close()
 
-	// exec with a command other than "request" is rejected
+	// exec with an unknown command is accepted, returns an error event
+	// and exits 1 without running anything.
 	client = mustDial(t, env)
-	s4, err := client.NewSession()
-	if err != nil {
-		t.Fatal(err)
+	events, status := runExec(t, client, "touch "+marker, "")
+	if status != 1 {
+		t.Fatalf("unknown exec status = %d, want 1", status)
 	}
-	if err := s4.Start("touch " + marker); err == nil {
-		t.Fatal("wrong exec command must be rejected")
+	ev := findEvent(events, "error")
+	if ev == nil || ev["code"] != "invalid_request" {
+		t.Fatalf("unknown exec events = %v", events)
 	}
-	_ = s4.Close()
+	if ev["guide"] != protocol.ShortGuide {
+		t.Fatalf("error guide = %v", ev["guide"])
+	}
+	msg, _ := ev["message"].(string)
+	for _, want := range []string{"hello", "request", "fetch", "create", "edit"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("unknown exec message %q does not mention %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, marker) {
+		t.Fatalf("unknown exec message must not echo the command: %q", msg)
+	}
+	if findEvent(events, "pending") != nil {
+		t.Fatalf("unknown exec must not be queued: %v", eventNames(events))
+	}
 
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
 		t.Fatalf("rejected commands must not run: %v", err)
+	}
+}
+
+func TestSSHHelloReturnsGuideWithoutApproval(t *testing.T) {
+	env := newTestEnv(t, 0, 0)
+	env.server.cfg.Targets = map[string]config.Target{
+		"local":   {Type: "local"},
+		"prod":    {Type: "ssh", Destination: "deploy@prod.example", Port: 2222, Cwd: "/srv/app"},
+		"staging": {Type: "ssh", Destination: "staging.internal", Cwd: "/opt/staging"},
+	}
+	client := mustDial(t, env)
+	session, err := client.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	stdout, err := session.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No JSON is written and stdin is never closed: hello must answer
+	// without reading stdin.
+	pr, pw := io.Pipe()
+	session.Stdin = pr
+	if err := session.Start("hello"); err != nil {
+		t.Fatalf("Start hello: %v", err)
+	}
+	raw, err := io.ReadAll(stdout)
+	if err != nil {
+		t.Fatalf("read hello output: %v", err)
+	}
+	_ = pw.Close()
+	if waitErr := session.Wait(); waitErr != nil {
+		t.Fatalf("hello exit: %v", waitErr)
+	}
+	events := decodeEvents(t, raw)
+	if len(events) != 1 || events[0]["event"] != "hello" {
+		t.Fatalf("hello events = %v", events)
+	}
+	ev := events[0]
+	if ev["guide"] != protocol.HelloGuide {
+		t.Fatalf("hello guide = %v", ev["guide"])
+	}
+	targets, ok := ev["targets"].([]any)
+	if !ok || len(targets) != 3 {
+		t.Fatalf("hello targets = %v", ev["targets"])
+	}
+	wantNames := []string{"local", "prod", "staging"}
+	wantTypes := []string{"local", "ssh", "ssh"}
+	wantCwds := []string{"", "/srv/app", "/opt/staging"}
+	for i, rawTarget := range targets {
+		target, ok := rawTarget.(map[string]any)
+		if !ok {
+			t.Fatalf("target %d = %v", i, rawTarget)
+		}
+		if target["name"] != wantNames[i] || target["type"] != wantTypes[i] {
+			t.Fatalf("target %d = %v, want name=%q type=%q", i, target, wantNames[i], wantTypes[i])
+		}
+		cwd, hasCwd := target["cwd"]
+		if wantCwds[i] == "" {
+			if hasCwd {
+				t.Fatalf("target %v must omit cwd", target)
+			}
+		} else if !hasCwd || cwd != wantCwds[i] {
+			t.Fatalf("target %v cwd = %v, want %q", target, cwd, wantCwds[i])
+		}
+		for _, hidden := range []string{"destination", "port"} {
+			if _, has := target[hidden]; has {
+				t.Fatalf("target %v must not expose %s", target, hidden)
+			}
+		}
+	}
+	limits, ok := ev["limits"].(map[string]any)
+	if !ok || limits["default_exec_timeout_sec"] != float64(30) || limits["max_exec_timeout_sec"] != float64(300) {
+		t.Fatalf("hello limits = %v", ev["limits"])
+	}
+	if len(env.queue.Pending()) != 0 {
+		t.Fatalf("hello must not be queued: %v", env.queue.Pending())
+	}
+	if findEvent(events, "pending") != nil {
+		t.Fatalf("hello must not send pending: %v", eventNames(events))
 	}
 }
 
@@ -476,6 +576,9 @@ func TestSSHInvalidAndUnknownTargetAndBusy(t *testing.T) {
 	ev := findEvent(events, "error")
 	if ev == nil || ev["code"] != "invalid_request" {
 		t.Fatalf("invalid events = %v", events)
+	}
+	if ev["guide"] != protocol.ShortGuide {
+		t.Fatalf("error guide = %v", ev["guide"])
 	}
 
 	events, status = runRequest(t, mustDial(t, env), requestJSON("x", "missing", "echo hi", ""))

@@ -378,20 +378,17 @@ func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	if row := screenRow(s, 1); !strings.Contains(row, "default cwd: ~/repos/purrmit") {
 		t.Fatalf("connection row 1 = %q", row)
 	}
-	if row := screenRow(s, 2); !strings.Contains(row, "command to connect: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net request") {
+	if row := screenRow(s, 2); !strings.Contains(row, "command to connect: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net hello") {
 		t.Fatalf("connection row 2 = %q", row)
 	}
-	if row := screenRow(s, 3); !strings.Contains(row, "commands: request=shell, fetch=read, create=new file, edit=patch after fetch") {
-		t.Fatalf("connection row 3 = %q", row)
-	}
-	if row := screenRow(s, 4); !strings.Contains(row, "files: use create/edit, not sed/redirection. guide: docs/cloud-agent.md") {
-		t.Fatalf("connection row 4 = %q", row)
-	}
-	if row := screenRow(s, 5); !strings.Contains(row, "[待ち (1)]") {
+	if row := screenRow(s, 3); !strings.Contains(row, "[待ち (1)]") {
 		t.Fatalf("tab row = %q", row)
 	}
-	if row := screenRow(s, 6); !strings.Contains(row, "p1") {
+	if row := screenRow(s, 4); !strings.Contains(row, "p1") {
 		t.Fatalf("list row = %q", row)
+	}
+	if lines := m.connectionLines(); len(lines) != 3 {
+		t.Fatalf("connection info must be three lines, got %q", lines)
 	}
 	for y := 0; y < 24; y++ {
 		if StringWidth(screenRow(s, y)) > 80 {
