@@ -155,6 +155,19 @@ type Model struct {
 	// hover is what the pointer is resting on. It only drives the
 	// underline in the screen and never changes selection or decisions.
 	hover hoverTarget
+	// statusExpires is when a completion message clears itself. The
+	// zero time keeps the message until it is replaced or cleared.
+	statusExpires time.Time
+	// pendingSeen is the set of pending request IDs already shown. An
+	// ID that is not in it is a new arrival.
+	pendingSeen map[string]bool
+	// pendingNotice is set when a pending request arrives while a tab
+	// other than the pending tab is open, and drives the tab blink.
+	pendingNotice   bool
+	pendingNoticeAt time.Time
+	// reducedMotion keeps the pending tab in the attention color
+	// instead of blinking it.
+	reducedMotion bool
 }
 
 type mousePress struct {
@@ -170,29 +183,128 @@ type mousePress struct {
 // stale press must not pair with a later release inside the terminal.
 const mousePressTimeout = 10 * time.Second
 
+const (
+	// statusTimeout is how long the result of an action stays on the
+	// status line before it clears itself.
+	statusTimeout = 4 * time.Second
+	// pendingNoticeHalfPeriod is how long one half of the pending tab
+	// blink lasts.
+	pendingNoticeHalfPeriod = 600 * time.Millisecond
+)
+
 func NewModel(ctrl Controller, now func() time.Time) *Model {
 	if now == nil {
 		now = time.Now
 	}
 	return &Model{
-		ctrl:     ctrl,
-		now:      now,
-		selected: map[Tab]string{TabPending: "", TabRunning: ""},
-		scroll:   make(map[string]int),
-		follow:   make(map[string]bool),
-		width:    80,
-		height:   24,
+		ctrl:        ctrl,
+		now:         now,
+		selected:    map[Tab]string{TabPending: "", TabRunning: ""},
+		scroll:      make(map[string]int),
+		follow:      make(map[string]bool),
+		pendingSeen: make(map[string]bool),
+		width:       80,
+		height:      24,
 	}
 }
 
 func (m *Model) SetConnection(info ConnectionInfo) { m.conn = info }
+
+// SetReducedMotion keeps the pending tab in the attention color instead
+// of blinking it.
+func (m *Model) SetReducedMotion(v bool) { m.reducedMotion = v }
+
+// setStatus shows a message that stays until it is replaced or cleared.
+// Errors and prompts use it so they stay readable.
+func (m *Model) setStatus(text string) {
+	m.status = text
+	m.statusExpires = time.Time{}
+}
+
+// setDoneStatus shows the result of an action. It clears itself after
+// statusTimeout, and repeating the action restarts the timer.
+func (m *Model) setDoneStatus(text string) {
+	m.status = text
+	m.statusExpires = m.now().Add(statusTimeout)
+}
+
+// clearStatus removes the status message.
+func (m *Model) clearStatus() {
+	m.status = ""
+	m.statusExpires = time.Time{}
+}
+
+// expireStatus clears a completion message once its time is up.
+func (m *Model) expireStatus() {
+	if m.status == "" || m.statusExpires.IsZero() {
+		return
+	}
+	if !m.now().Before(m.statusExpires) {
+		m.clearStatus()
+	}
+}
 
 func (m *Model) Quit() bool { return m.quit }
 
 func (m *Model) Refresh() {
 	m.pending = m.ctrl.Pending()
 	m.running = m.ctrl.Running()
+	m.notePendingArrivals()
+	m.expireStatus()
 	m.normalizeSelection()
+}
+
+// notePendingArrivals looks at the pending list on every refresh, which
+// is the same polling the screen already uses. A request that was not
+// shown before starts the tab blink while another tab is open. Opening
+// the pending tab, or having nothing left to wait for, stops it.
+func (m *Model) notePendingArrivals() {
+	seen := make(map[string]bool, len(m.pending))
+	arrived := false
+	for _, e := range m.pending {
+		seen[e.ID] = true
+		if !m.pendingSeen[e.ID] {
+			arrived = true
+		}
+	}
+	m.pendingSeen = seen
+	if m.active == TabPending || len(m.pending) == 0 {
+		m.clearPendingNotice()
+		return
+	}
+	if arrived {
+		m.pendingNotice = true
+		m.pendingNoticeAt = m.now()
+	}
+}
+
+func (m *Model) clearPendingNotice() {
+	m.pendingNotice = false
+	m.pendingNoticeAt = time.Time{}
+}
+
+// pendingNoticeLit reports whether the pending tab shows the attention
+// color at now. With reduced motion it stays lit instead of blinking.
+func (m *Model) pendingNoticeLit(now time.Time) bool {
+	if !m.pendingNotice || m.active == TabPending {
+		return false
+	}
+	if m.reducedMotion {
+		return true
+	}
+	elapsed := now.Sub(m.pendingNoticeAt)
+	if elapsed < 0 {
+		return true
+	}
+	return elapsed%(2*pendingNoticeHalfPeriod) < pendingNoticeHalfPeriod
+}
+
+// setActiveTab switches tabs. Opening the pending tab stops the blink.
+func (m *Model) setActiveTab(tab Tab) {
+	m.active = tab
+	if tab == TabPending {
+		m.clearPendingNotice()
+	}
 }
 
 func (m *Model) entriesFor(tab Tab) []approval.Entry {
@@ -275,31 +387,31 @@ func (m *Model) HandleKey(k Key) {
 		return
 	case modeHelp:
 		m.mode = modeNormal
-		m.status = ""
+		m.clearStatus()
 		return
 	}
 
 	switch k.Kind {
 	case KeyTab:
 		if m.active == TabPending {
-			m.active = TabRunning
+			m.setActiveTab(TabRunning)
 		} else {
-			m.active = TabPending
+			m.setActiveTab(TabPending)
 		}
-		m.status = ""
+		m.clearStatus()
 	case KeyUp:
 		idx := m.selectedIndex(m.active)
 		if idx > 0 {
 			m.selected[m.active] = m.entriesFor(m.active)[idx-1].ID
 		}
-		m.status = ""
+		m.clearStatus()
 	case KeyDown:
 		idx := m.selectedIndex(m.active)
 		list := m.entriesFor(m.active)
 		if idx >= 0 && idx+1 < len(list) {
 			m.selected[m.active] = list[idx+1].ID
 		}
-		m.status = ""
+		m.clearStatus()
 	case KeyPgUp:
 		m.scrollSelected(-m.pageHeight())
 	case KeyPgDn:
@@ -315,18 +427,18 @@ func (m *Model) HandleKey(k Key) {
 
 func (m *Model) interruptSelected(tab Tab, id string) {
 	if tab != TabRunning {
-		m.status = "実行中のコマンドを選択してください"
+		m.setStatus("実行中のコマンドを選択してください")
 		return
 	}
 	e, ok := m.findRunning(id)
 	if !ok {
-		m.status = "実行中のコマンドは終了しました"
+		m.setStatus("実行中のコマンドは終了しました")
 		return
 	}
 	if err := m.ctrl.Interrupt(e.ID, approval.SignalINT); err != nil {
-		m.status = "SIGINT を送れませんでした: " + err.Error()
+		m.setStatus("SIGINT を送れませんでした: " + err.Error())
 	} else {
-		m.status = "SIGINT を送りました"
+		m.setDoneStatus("SIGINT を送りました")
 	}
 	m.Refresh()
 }
@@ -334,7 +446,7 @@ func (m *Model) interruptSelected(tab Tab, id string) {
 func (m *Model) requestExit() {
 	if len(m.pending) > 0 || len(m.running) > 0 {
 		m.mode = modeConfirmExit
-		m.status = "終了しますか？"
+		m.setStatus("終了しますか？")
 	} else {
 		m.quit = true
 	}
@@ -348,9 +460,9 @@ func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 			return
 		}
 		if err := m.ctrl.Decide(e.ID, approval.DecisionAllow, ""); err != nil {
-			m.status = "認可できませんでした: " + err.Error()
+			m.setStatus("認可できませんでした: " + err.Error())
 		} else {
-			m.status = "認可しました"
+			m.setDoneStatus("認可しました")
 		}
 		m.Refresh()
 	case 'n':
@@ -359,9 +471,9 @@ func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 			return
 		}
 		if err := m.ctrl.Decide(e.ID, approval.DecisionDeny, ""); err != nil {
-			m.status = "拒否できませんでした: " + err.Error()
+			m.setStatus("拒否できませんでした: " + err.Error())
 		} else {
-			m.status = "拒否しました"
+			m.setDoneStatus("拒否しました")
 		}
 		m.Refresh()
 	case 'r':
@@ -372,7 +484,7 @@ func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 		m.mode = modeInputReason
 		m.input = nil
 		m.inputID = e.ID
-		m.status = ""
+		m.clearStatus()
 	case 'q':
 		e, ok := m.requirePending(tab, id)
 		if !ok {
@@ -381,23 +493,23 @@ func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 		m.mode = modeInputQuestion
 		m.input = nil
 		m.inputID = e.ID
-		m.status = ""
+		m.clearStatus()
 	case 'K':
 		if tab != TabRunning {
-			m.status = "実行中のコマンドを選択してください"
+			m.setStatus("実行中のコマンドを選択してください")
 			return
 		}
 		e, ok := m.findRunning(id)
 		if !ok {
-			m.status = "実行中のコマンドは終了しました"
+			m.setStatus("実行中のコマンドは終了しました")
 			return
 		}
 		m.mode = modeConfirmKill
 		m.confirmID = e.ID
-		m.status = ""
+		m.clearStatus()
 	case '?':
 		m.mode = modeHelp
-		m.status = ""
+		m.clearStatus()
 	}
 }
 
@@ -427,16 +539,16 @@ func (m *Model) findRunning(id string) (approval.Entry, bool) {
 
 func (m *Model) requirePending(tab Tab, id string) (approval.Entry, bool) {
 	if tab != TabPending || m.active != TabPending {
-		m.status = "待ちリクエストを選択してください"
+		m.setStatus("待ちリクエストを選択してください")
 		return approval.Entry{}, false
 	}
 	if id == "" {
-		m.status = "待ちリクエストがありません"
+		m.setStatus("待ちリクエストがありません")
 		return approval.Entry{}, false
 	}
 	e, ok := m.findPending(id)
 	if !ok {
-		m.status = "選択中のリクエストは終了しました"
+		m.setStatus("選択中のリクエストは終了しました")
 		return approval.Entry{}, false
 	}
 	return e, true
@@ -448,12 +560,12 @@ func (m *Model) handleInputKey(k Key) {
 		m.mode = modeNormal
 		m.input = nil
 		m.inputID = ""
-		m.status = "取り消しました"
+		m.setDoneStatus("取り消しました")
 	case KeyBackspace:
 		if len(m.input) > 0 {
 			m.input = m.input[:len(m.input)-1]
 		}
-		m.status = ""
+		m.clearStatus()
 	case KeyEnter:
 		text := string(m.input)
 		e, ok := m.findPending(m.inputID)
@@ -461,33 +573,33 @@ func (m *Model) handleInputKey(k Key) {
 			m.mode = modeNormal
 			m.input = nil
 			m.inputID = ""
-			m.status = "選択中のリクエストは終了しました"
+			m.setStatus("選択中のリクエストは終了しました")
 			return
 		}
 		if m.mode == modeInputQuestion {
 			if strings.TrimSpace(text) == "" {
-				m.status = "質問文を入力してください"
+				m.setStatus("質問文を入力してください")
 				return
 			}
 			if err := m.ctrl.Decide(e.ID, approval.DecisionQuestion, text); err != nil {
-				m.status = "質問を送れませんでした: " + err.Error()
+				m.setStatus("質問を送れませんでした: " + err.Error())
 				return
 			}
 			m.mode = modeNormal
 			m.input = nil
 			m.inputID = ""
-			m.status = "質問を送りました"
+			m.setDoneStatus("質問を送りました")
 			m.Refresh()
 			return
 		}
 		if err := m.ctrl.Decide(e.ID, approval.DecisionDeny, text); err != nil {
-			m.status = "拒否できませんでした: " + err.Error()
+			m.setStatus("拒否できませんでした: " + err.Error())
 			return
 		}
 		m.mode = modeNormal
 		m.input = nil
 		m.inputID = ""
-		m.status = "拒否しました"
+		m.setDoneStatus("拒否しました")
 		m.Refresh()
 	case KeyRune:
 		r := k.Rune
@@ -495,11 +607,11 @@ func (m *Model) handleInputKey(k Key) {
 			return
 		}
 		if len(string(m.input))+utf8.RuneLen(r) > 4096 {
-			m.status = "4096 バイトを超えています"
+			m.setStatus("4096 バイトを超えています")
 			return
 		}
 		m.input = append(m.input, r)
-		m.status = ""
+		m.clearStatus()
 	}
 }
 
@@ -508,21 +620,21 @@ func (m *Model) handleConfirmKill(k Key) {
 	case k.Kind == KeyEsc || k.Kind == KeyCtrlC:
 		m.mode = modeNormal
 		m.confirmID = ""
-		m.status = "SIGKILL を送りませんでした"
+		m.setDoneStatus("SIGKILL を送りませんでした")
 	case k.Kind == KeyRune && (k.Rune == 'y' || k.Rune == 'Y'):
 		id := m.confirmID
 		m.mode = modeNormal
 		m.confirmID = ""
 		if err := m.ctrl.Interrupt(id, approval.SignalKILL); err != nil {
-			m.status = "SIGKILL を送れませんでした: " + err.Error()
+			m.setStatus("SIGKILL を送れませんでした: " + err.Error())
 		} else {
-			m.status = "SIGKILL を送りました"
+			m.setDoneStatus("SIGKILL を送りました")
 		}
 		m.Refresh()
 	case k.Kind == KeyRune && (k.Rune == 'n' || k.Rune == 'N'):
 		m.mode = modeNormal
 		m.confirmID = ""
-		m.status = "SIGKILL を送りませんでした"
+		m.setDoneStatus("SIGKILL を送りませんでした")
 	}
 }
 
@@ -533,7 +645,7 @@ func (m *Model) handleConfirmExit(k Key) {
 	}
 	if k.Kind == KeyEsc || k.Kind == KeyCtrlC || (k.Kind == KeyRune && (k.Rune == 'n' || k.Rune == 'N')) {
 		m.mode = modeNormal
-		m.status = "終了を取り消しました"
+		m.setDoneStatus("終了を取り消しました")
 	}
 }
 
@@ -749,6 +861,9 @@ func (m *Model) drawHeader(s *Screen, l layout, w int) {
 	}
 	if m.hoverOnTab(TabPending) {
 		pendingAttr |= AttrUnderline
+	}
+	if m.pendingNoticeLit(m.now()) {
+		pendingAttr |= AttrYellow
 	}
 	runningAttr := AttrBold
 	if m.active == TabRunning {
