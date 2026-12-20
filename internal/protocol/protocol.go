@@ -16,20 +16,22 @@ import (
 	"github.com/nananek/purrmit/internal/unidiff"
 )
 
-// Request kinds. The kind is the SSH exec command string: "request" runs a
-// shell command, while "fetch", "create" and "edit" are the file commands.
+// Exec command strings. "hello" returns the agent guide without a request.
+// The request kinds are "request", which runs a shell command, and the file
+// commands "fetch", "create" and "edit".
 // Keeping the file commands separate from "request" means a file operation
 // never has to be expressed as a shell command, and its constraints (edit
 // requires the current content hash, create never overwrites) can be
 // enforced by purrmit itself instead of by the agent's shell script.
 const (
+	KindHello   = "hello"
 	KindCommand = "request"
 	KindFetch   = "fetch"
 	KindCreate  = "create"
 	KindEdit    = "edit"
 )
 
-// IsKind reports whether s is a known exec command.
+// IsKind reports whether s is a known request kind.
 func IsKind(s string) bool {
 	switch s {
 	case KindCommand, KindFetch, KindCreate, KindEdit:
@@ -154,7 +156,7 @@ func ReadAndValidate(r io.Reader, opts Options) (*Validated, *Error) {
 // validates it.
 func ReadAndValidateKind(r io.Reader, kind string, opts Options) (*Validated, *Error) {
 	if !IsKind(kind) {
-		return nil, invalid("unknown request kind")
+		return nil, invalid("unknown request kind: use request, fetch, create, or edit")
 	}
 	limit := maxRequestBytes(kind)
 	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
@@ -175,7 +177,7 @@ func Validate(data []byte, opts Options) (*Validated, *Error) {
 // ValidateKind validates one JSON request of the given kind from data.
 func ValidateKind(data []byte, kind string, opts Options) (*Validated, *Error) {
 	if !IsKind(kind) {
-		return nil, invalid("unknown request kind")
+		return nil, invalid("unknown request kind: use request, fetch, create, or edit")
 	}
 	if limit := maxRequestBytes(kind); len(data) > limit {
 		return nil, &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("request exceeds %d KiB", limit/1024)}

@@ -59,10 +59,13 @@ const (
 
 // MouseEvent is one mouse report in 0-based cell coordinates.
 type MouseEvent struct {
-	X, Y      int
-	Button    MouseButton
-	Release   bool
-	Drag      bool
+	X, Y    int
+	Button  MouseButton
+	Release bool
+	Drag    bool
+	// Motion is a pointer move without a button held (any-event tracking).
+	// It only moves the hover underline and never decides or selects.
+	Motion    bool
 	Modifiers int
 }
 
@@ -104,7 +107,7 @@ func (c ConnectionInfo) sshTarget() string {
 }
 
 func (c ConnectionInfo) sshCommand() string {
-	return fmt.Sprintf("ssh -T -p %d %s request", c.SSHPort, c.sshTarget())
+	return fmt.Sprintf("ssh -T -p %d %s hello", c.SSHPort, c.sshTarget())
 }
 
 func abbreviateHome(path, home string) string {
@@ -149,6 +152,9 @@ type Model struct {
 	// actions run on release, and only when the release is on the same
 	// button and the displayed item is still the one that was pressed.
 	mousePress *mousePress
+	// hover is what the pointer is resting on. It only drives the
+	// underline in the screen and never changes selection or decisions.
+	hover hoverTarget
 }
 
 type mousePress struct {
@@ -623,8 +629,10 @@ func layoutForTop(w, h, topRows int) layout {
 	listTop := tabY + 1
 	sepY := listTop + listRows
 	detailTop := sepY + 1
-	statusY := h - 2
-	helpY := h - 1
+	// The bottom line stays blank so the buttons are not flush
+	// against the terminal's status bar.
+	statusY := h - 3
+	helpY := h - 2
 	contentTop := detailTop + 1
 	contentH := statusY - contentTop
 	if contentH < 1 {
@@ -737,11 +745,17 @@ func (m *Model) drawHeader(s *Screen, l layout, w int) {
 	pendingRange, runningRange := m.tabRanges()
 	pendingAttr := AttrBold
 	if m.active == TabPending {
-		pendingAttr = AttrBold | AttrReverse
+		pendingAttr |= AttrReverse
+	}
+	if m.hoverOnTab(TabPending) {
+		pendingAttr |= AttrUnderline
 	}
 	runningAttr := AttrBold
 	if m.active == TabRunning {
-		runningAttr = AttrBold | AttrReverse
+		runningAttr |= AttrReverse
+	}
+	if m.hoverOnTab(TabRunning) {
+		runningAttr |= AttrUnderline
 	}
 	s.Put(pendingRange[0], l.tabY, pending, pendingAttr, w-pendingRange[0])
 	s.Put(runningRange[0], l.tabY, running, runningAttr, w-runningRange[0])
@@ -774,6 +788,9 @@ func (m *Model) drawList(s *Screen, l layout) {
 		if i == idx {
 			attr = AttrReverse
 			s.Fill(0, y, l.w, " ", AttrReverse)
+		}
+		if m.hoverOnRow(e.ID) {
+			attr |= AttrUnderline
 		}
 		text = TruncateToWidth(text, l.w)
 		s.Put(0, y, text, attr, l.w)
@@ -1184,9 +1201,12 @@ func (m *Model) drawHelpLine(s *Screen, l layout) {
 	ranges, _ := m.buttonRanges()
 	for i, b := range m.buttons() {
 		attr := AttrBold
+		if m.hoverOnButton(b.action) {
+			attr |= AttrUnderline
+		}
 		if m.mousePress != nil && m.mousePress.action == b.action && m.mousePress.mode == m.mode &&
 			m.now().Sub(m.mousePress.at) <= mousePressTimeout {
-			attr = AttrBold | AttrReverse
+			attr |= AttrReverse
 		}
 		s.Put(ranges[i][0], l.helpY, b.label, attr, innerW-(ranges[i][0]-1))
 	}
@@ -1257,7 +1277,7 @@ func (m *Model) drawHelp(s *Screen, w, h int) {
 		"Esc        終了する (待ちや実行中があるときは確認する)",
 		"?          この操作の説明を表示する",
 		"",
-		"マウス     タブと一覧をクリックして選ぶ",
+		"マウス     タブと一覧をクリックして選ぶ。重ねると下線が出る",
 		"ホイール   一覧の上では項目を選び、それ以外では詳細をスクロールする",
 		"ボタン     下部の [ ] をクリックする。押して同じボタンで離すと実行する",
 		"文字選択   端末によっては Shift を押しながらドラッグする",

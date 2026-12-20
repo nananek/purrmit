@@ -7,10 +7,19 @@
 Tailscale の tailnet 内から、ゲートウェイの `<hostname>.<tailnet>.ts.net` へ SSH で接続します。ポートは `listen_port`（既定は 22）、ユーザー名は `ssh_user`（既定は `agent`）です。実際の値が分からないときはユーザーに確認してください。
 
 - 認証は公開鍵だけです。パスワードや対話入力は使えません。
-- exec のコマンド文字列でリクエストの種類を選びます。シェルコマンドは `request`、ファイルの読み取りは `fetch`、新規作成は `create`、編集は `edit` です。シェル、PTY、サブシステム、ポート転送は拒否されます。
+- 最初に exec のコマンド文字列を `hello` にして接続し、ガイドとターゲット一覧を受け取ります。標準入力は不要で、認可も要りません。応答の `hello` イベントの `guide` にガイド本文、`targets` に設定済みのターゲット一覧、`limits` に実行時間の上限が入ります。
+
+  ```sh
+  ssh -T -p 22 agent@purrmit.<tailnet>.ts.net hello
+  ```
+
+  `targets` の各要素は `name` と `type`、既定の cwd がある場合は `cwd` を持ちます。SSH ターゲットの `destination` と `port` は入りません。`limits` は `default_exec_timeout_sec` と `max_exec_timeout_sec` です。リクエストの `target` には、`targets` にある名前を指定してください。
+
+- リクエストの exec コマンド文字列で種類を選びます。シェルコマンドは `request`、ファイルの読み取りは `fetch`、新規作成は `create`、編集は `edit` です。シェル、PTY、サブシステム、ポート転送は拒否されます。
 - 1 回の接続で送れるリクエストは 1 件です。リクエストごとに接続し直してください。
 - 標準入力へ JSON リクエストを 1 件書いて EOF します。`request` は 64 KiB、`fetch` / `create` / `edit` は 2 MiB を超えると拒否されます。
-- どの種類でも、説明とユーザーの認可が必要です。ファイルの読み取りも例外ではありません。
+- `hello` 以外は、どの種類でも説明とユーザーの認可が必要です。ファイルの読み取りも例外ではありません。
+- 未知の exec コマンドを受けた場合、purrmit はコマンドを実行せず、`error` イベント（`code` は `invalid_request`）で使える種類（`hello` / `request` / `fetch` / `create` / `edit`）を知らせ、exit-status 1 で終わります。
 
 ```sh
 ssh -T -p 22 agent@purrmit.<tailnet>.ts.net request <<'EOF'
@@ -147,7 +156,8 @@ SSH ターゲットでは、リモート側に `flock`、`sha256sum`、`mktemp`�
 
 | `event` | 追加フィールド | 意味とエージェントの扱い |
 | --- | --- | --- |
-| `pending` | `id`, `expires_at` | 認可待ちのキューに入った。`expires_at`（UTC の RFC 3339）まで待つ。`id` は 32 桁の 16 進文字列 |
+| `hello` | `guide`, `targets`, `limits` | exec `hello` への応答。ガイド本文、ターゲット一覧、実行時間の上限。認可も実行もされない |
+| `pending` | `id`, `expires_at`, `guide` | 認可待ちのキューに入った。`expires_at`（UTC の RFC 3339）まで待つ。`id` は 32 桁の 16 進文字列 |
 | `approved` | `id` | ユーザーが認可した。直後に実行が始まる |
 | `denied` | `id`, `reason` | ユーザーが拒否した。実行されない。`reason` があれば従い、同じ内容をすぐ送り直さない |
 | `question` | `id`, `question` | ユーザーが質問を返した。実行されず、このリクエストは終了する |
@@ -155,7 +165,9 @@ SSH ターゲットでは、リモート側に `flock`、`sha256sum`、`mktemp`�
 | `stdout` | `data` | 標準出力のチャンク。`data` は base64。1 チャンクの実データは最大 32 KiB |
 | `stderr` | `data` | 標準エラーのチャンク。形式は `stdout` と同じ |
 | `exit` | `code`, `timed_out` | 実行が終わった。`code` は 0〜255（シグナル終了は 128 + シグナル番号）、`timed_out` は実行時間切れで止められたとき `true` |
-| `error` | `code`, `message` | リクエストを受け付けられなかった。`code` は `invalid_request` / `unknown_target` / `busy` / `internal` |
+| `error` | `code`, `message`, `guide` | リクエストを受け付けられなかった。`code` は `invalid_request` / `unknown_target` / `busy` / `internal` |
+
+`pending` と `error` の `guide` には、初めてなら exec `hello` でガイドを読むことと、ファイルの変更には `request` の中の `sed` やリダイレクトではなく `create` / `edit` を使うことを伝える短い案内が入ります。`hello` を経ずにリクエストを送ったエージェントも、最初の応答でこの案内を見ます。
 
 SSH の exit-status は、実行した場合はその終了コード、実行しなかった場合は 1 です。結果の判定には NDJSON のイベント種別を使ってください。
 
@@ -180,7 +192,7 @@ SSH ターゲットではゲートウェイの ssh 接続が切れ、リモー�
 ### 成功時の応答例
 
 ```text
-{"event":"pending","id":"9f1c2e7a4b6d8e0f1a3c5e7b9d1f2a4c","expires_at":"2026-12-19T10:30:00Z"}
+{"event":"pending","id":"9f1c2e7a4b6d8e0f1a3c5e7b9d1f2a4c","expires_at":"2026-12-19T10:30:00Z","guide":"First time? Run the exec command hello to read the guide. To change files, use create or edit instead of sed or redirection inside request."}
 {"event":"approved","id":"9f1c2e7a4b6d8e0f1a3c5e7b9d1f2a4c"}
 {"event":"stdout","data":"aGVsbG8K"}
 {"event":"exit","code":0,"timed_out":false}

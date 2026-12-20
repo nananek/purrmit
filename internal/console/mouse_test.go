@@ -17,6 +17,10 @@ func mouseReleaseKey(x, y int) Key {
 	return Key{Kind: KeyMouse, Mouse: MouseEvent{X: x, Y: y, Button: MouseLeft, Release: true}}
 }
 
+func mouseMotionKey(x, y int) Key {
+	return Key{Kind: KeyMouse, Mouse: MouseEvent{X: x, Y: y, Button: MouseNone, Motion: true}}
+}
+
 func clickAt(m *Model, x, y int) {
 	m.HandleKey(mousePressKey(x, y))
 	m.HandleKey(mouseReleaseKey(x, y))
@@ -27,7 +31,8 @@ func buttonCenter(t *testing.T, m *Model, action mouseAction) (int, int) {
 	ranges, _ := m.buttonRanges()
 	for i, b := range m.buttons() {
 		if b.action == action {
-			return (ranges[i][0] + ranges[i][1]) / 2, m.height - 1
+			l := layoutForTop(m.width, m.height, m.topRows())
+			return (ranges[i][0] + ranges[i][1]) / 2, l.helpY
 		}
 	}
 	t.Fatalf("button %v not shown (mode=%v tab=%v)", action, m.mode, m.active)
@@ -77,10 +82,28 @@ func TestKeyParserMouse(t *testing.T) {
 	if len(got) != 1 || got[0].Kind != KeyMouse || got[0].Mouse.X != 88 || got[0].Mouse.Y != 4 {
 		t.Fatalf("legacy mouse report = %+v", got)
 	}
-	// Legacy release is button 3.
+	// Legacy release is button 3 without the drag bit.
 	got = p.Feed([]byte{0x1b, '[', 'M', 32 + 3, 32 + 1, 32 + 1})
-	if len(got) != 1 || !got[0].Mouse.Release {
+	if len(got) != 1 || !got[0].Mouse.Release || got[0].Mouse.Motion {
 		t.Fatalf("legacy release = %+v", got)
+	}
+	// Legacy motion is button 3 plus the drag bit, which is not a release.
+	got = p.Feed([]byte{0x1b, '[', 'M', 32 + 35, 32 + 5, 32 + 7})
+	if len(got) != 1 || !got[0].Mouse.Motion || got[0].Mouse.Release ||
+		got[0].Mouse.Button != MouseNone || got[0].Mouse.X != 4 || got[0].Mouse.Y != 6 {
+		t.Fatalf("legacy motion = %+v", got)
+	}
+	// SGR motion (button 3 + drag bit, final M) is a move, not a release.
+	got = p.Feed([]byte("\x1b[<35;5;7M"))
+	if len(got) != 1 || got[0].Kind != KeyMouse || !got[0].Mouse.Motion || got[0].Mouse.Release ||
+		got[0].Mouse.Drag || got[0].Mouse.Button != MouseNone || got[0].Mouse.X != 4 || got[0].Mouse.Y != 6 {
+		t.Fatalf("SGR motion = %+v", got)
+	}
+	// A drag with the left button held is still a drag, not a motion.
+	got = p.Feed([]byte("\x1b[<32;5;7M"))
+	if len(got) != 1 || !got[0].Mouse.Drag || got[0].Mouse.Motion || got[0].Mouse.Release ||
+		got[0].Mouse.Button != MouseLeft {
+		t.Fatalf("SGR drag = %+v", got)
 	}
 
 	// Extended side buttons (128 and up) are not left clicks.
@@ -184,8 +207,8 @@ func TestModelMouseButtons(t *testing.T) {
 	m := NewModel(ctrl, fixedNow)
 	m.Refresh()
 	s := m.Render(80, 24)
-	if !strings.Contains(screenRow(s, 23), "[y 認可]") {
-		t.Fatalf("button line = %q", screenRow(s, 23))
+	if !strings.Contains(screenRow(s, 22), "[y 認可]") {
+		t.Fatalf("button line = %q", screenRow(s, 22))
 	}
 
 	// A release without a press does nothing.
@@ -330,11 +353,11 @@ func TestModelMouseHelp(t *testing.T) {
 	}
 	// A click closes help; its release must not fall through to the
 	// approve button underneath (the first button at the bottom).
-	m.HandleKey(mousePressKey(3, 23))
+	m.HandleKey(mousePressKey(3, 22))
 	if m.mode != modeNormal {
 		t.Fatalf("click did not close help: mode=%v", m.mode)
 	}
-	m.HandleKey(mouseReleaseKey(3, 23))
+	m.HandleKey(mouseReleaseKey(3, 22))
 	if len(ctrl.decisions) != 0 {
 		t.Fatal("help-closing click decided")
 	}
@@ -423,5 +446,142 @@ func TestModelRunningOutputFollows(t *testing.T) {
 	s = m.Render(80, 24)
 	if !strings.Contains(screenText(s), "latest-2") {
 		t.Fatalf("latest output not shown after returning to bottom:\n%s", screenText(s))
+	}
+}
+
+func TestModelMouseHover(t *testing.T) {
+	ctrl := &fakeController{
+		pending: []approval.Entry{testEntry("p1"), testEntry("p2")},
+		running: []approval.Entry{sshEntry("r1")},
+	}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	m.Render(80, 24)
+	l := layoutFor(80, 24)
+
+	// Hovering a button adds bold and underline, not reverse.
+	x, y := buttonCenter(t, m, mouseActionApprove)
+	ranges, _ := m.buttonRanges()
+	approve := -1
+	for i, b := range m.buttons() {
+		if b.action == mouseActionApprove {
+			approve = i
+		}
+	}
+	if approve < 0 || y != l.helpY {
+		t.Fatalf("approve button = %d at y=%d, want y=%d", approve, y, l.helpY)
+	}
+	m.HandleKey(mouseMotionKey(x, y))
+	s := m.Render(80, 24)
+	attr := s.cells[l.helpY*s.W+ranges[approve][0]].Attr
+	if attr&AttrUnderline == 0 || attr&AttrBold == 0 {
+		t.Fatalf("hovered button attr = %v, want bold and underline", attr)
+	}
+	if attr&AttrReverse != 0 {
+		t.Fatalf("hover must not reverse the button: %v", attr)
+	}
+	if len(ctrl.decisions) != 0 || len(ctrl.interrupts) != 0 || m.mode != modeNormal ||
+		m.selected[TabPending] != "p1" || m.mousePress != nil {
+		t.Fatalf("hover changed state: decisions=%d interrupts=%d mode=%v selected=%q press=%v",
+			len(ctrl.decisions), len(ctrl.interrupts), m.mode, m.selected[TabPending], m.mousePress)
+	}
+
+	// A modified motion is ignored and leaves the hover where it was.
+	m.HandleKey(Key{Kind: KeyMouse, Mouse: MouseEvent{X: 5, Y: l.listTop, Button: MouseNone, Motion: true, Modifiers: 4}})
+	s = m.Render(80, 24)
+	if attr := s.cells[l.helpY*s.W+ranges[approve][0]].Attr; attr&AttrUnderline == 0 {
+		t.Fatalf("modified motion cleared hover: %v", attr)
+	}
+	if attr := s.cells[l.listTop*s.W+1].Attr; attr&AttrUnderline != 0 {
+		t.Fatalf("modified motion hovered a list row: %v", attr)
+	}
+
+	// Moving away clears the underline.
+	m.HandleKey(mouseMotionKey(40, l.contentTop+1))
+	s = m.Render(80, 24)
+	if attr := s.cells[l.helpY*s.W+ranges[approve][0]].Attr; attr&AttrUnderline != 0 {
+		t.Fatalf("button still underlined after moving away: %v", attr)
+	}
+
+	// Pressing the hovered button still reverses, and dragging off
+	// cancels the click as before while moving the hover.
+	m.HandleKey(mouseMotionKey(x, y))
+	m.HandleKey(mousePressKey(x, y))
+	s = m.Render(80, 24)
+	if attr := s.cells[l.helpY*s.W+ranges[approve][0]].Attr; attr&AttrReverse == 0 {
+		t.Fatalf("pressed button is not reverse: %v", attr)
+	}
+	m.HandleKey(Key{Kind: KeyMouse, Mouse: MouseEvent{X: 40, Y: l.contentTop + 1, Button: MouseLeft, Drag: true}})
+	s = m.Render(80, 24)
+	// The held button stays reverse, as before, but the hover underline
+	// follows the pointer off it.
+	if attr := s.cells[l.helpY*s.W+ranges[approve][0]].Attr; attr&AttrUnderline != 0 || attr&AttrReverse == 0 {
+		t.Fatalf("drag hover attr = %v, want reverse without underline", attr)
+	}
+	m.HandleKey(mouseReleaseKey(40, l.contentTop+1))
+	if len(ctrl.decisions) != 0 || m.mousePress != nil {
+		t.Fatalf("drag off button decided: decisions=%+v press=%v", ctrl.decisions, m.mousePress)
+	}
+
+	// Hovering a tab underlines it without changing the active tab.
+	pendingRange, runningRange := m.tabRanges()
+	m.HandleKey(mouseMotionKey(runningRange[0]+1, l.tabY))
+	s = m.Render(80, 24)
+	runningAttr := s.cells[l.tabY*s.W+runningRange[0]].Attr
+	if runningAttr&AttrUnderline == 0 || runningAttr&AttrReverse != 0 {
+		t.Fatalf("hovered running tab attr = %v, want underline without reverse", runningAttr)
+	}
+	if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrUnderline != 0 || attr&AttrReverse == 0 {
+		t.Fatalf("active pending tab attr changed: %v", attr)
+	}
+	if m.active != TabPending {
+		t.Fatalf("hover changed the active tab to %v", m.active)
+	}
+	m.HandleKey(mouseMotionKey(40, l.contentTop+1))
+	s = m.Render(80, 24)
+	if attr := s.cells[l.tabY*s.W+runningRange[0]].Attr; attr&AttrUnderline != 0 {
+		t.Fatalf("tab still underlined after moving away: %v", attr)
+	}
+
+	// Hovering an unselected row underlines its text without selecting it.
+	rowY := l.listTop + 1
+	m.HandleKey(mouseMotionKey(5, rowY))
+	s = m.Render(80, 24)
+	rowAttr := s.cells[rowY*s.W+1].Attr
+	if rowAttr&AttrUnderline == 0 || rowAttr&AttrReverse != 0 {
+		t.Fatalf("hovered row attr = %v, want underline without reverse", rowAttr)
+	}
+	if attr := s.cells[l.listTop*s.W+1].Attr; attr&AttrReverse == 0 || attr&AttrUnderline != 0 {
+		t.Fatalf("selected row attr = %v, want reverse without underline", attr)
+	}
+	if m.selected[TabPending] != "p1" {
+		t.Fatalf("hover changed selection to %q", m.selected[TabPending])
+	}
+
+	// Hovering the selected row keeps reverse and adds underline.
+	m.HandleKey(mouseMotionKey(5, l.listTop))
+	s = m.Render(80, 24)
+	if attr := s.cells[l.listTop*s.W+1].Attr; attr&AttrReverse == 0 || attr&AttrUnderline == 0 {
+		t.Fatalf("hovered selected row attr = %v, want reverse and underline", attr)
+	}
+	if m.selected[TabPending] != "p1" {
+		t.Fatalf("hover on selected row changed selection to %q", m.selected[TabPending])
+	}
+	m.HandleKey(mouseMotionKey(40, l.contentTop+1))
+	s = m.Render(80, 24)
+	if attr := s.cells[l.listTop*s.W+1].Attr; attr&AttrUnderline != 0 || attr&AttrReverse == 0 {
+		t.Fatalf("selected row attr after moving away = %v, want reverse only", attr)
+	}
+	if len(ctrl.decisions) != 0 || len(ctrl.interrupts) != 0 || m.mode != modeNormal || m.mousePress != nil {
+		t.Fatalf("hover changed state: decisions=%d interrupts=%d mode=%v press=%v",
+			len(ctrl.decisions), len(ctrl.interrupts), m.mode, m.mousePress)
+	}
+}
+
+func TestScreenUnderlineANSI(t *testing.T) {
+	s := NewScreen(4, 1)
+	s.Put(0, 0, "x", AttrBold|AttrUnderline, 4)
+	if !strings.Contains(s.ANSI(), "\x1b[4m") {
+		t.Fatalf("underline ANSI missing: %q", s.ANSI())
 	}
 }

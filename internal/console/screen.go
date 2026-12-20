@@ -13,6 +13,7 @@ const (
 	AttrReverse
 	AttrGreen
 	AttrRed
+	AttrUnderline
 )
 
 type Cell struct {
@@ -176,6 +177,9 @@ func (s *Screen) ANSI() string {
 				}
 				if c.Attr&AttrRed != 0 {
 					b.WriteString("\x1b[91m")
+				}
+				if c.Attr&AttrUnderline != 0 {
+					b.WriteString("\x1b[4m")
 				}
 				cur = c.Attr
 			}

@@ -359,6 +359,42 @@ func TestModelScrollsLongCommandToEnd(t *testing.T) {
 	}
 }
 
+func TestLayoutLeavesBottomRowEmpty(t *testing.T) {
+	for _, h := range []int{24, 30} {
+		l := layoutFor(80, h)
+		if l.helpY != h-2 {
+			t.Fatalf("helpY = %d, want %d", l.helpY, h-2)
+		}
+		if l.statusY != h-3 {
+			t.Fatalf("statusY = %d, want %d", l.statusY, h-3)
+		}
+		if l.contentH != l.statusY-l.contentTop {
+			t.Fatalf("contentH = %d, want statusY-contentTop = %d", l.contentH, l.statusY-l.contentTop)
+		}
+	}
+	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
+	m := NewModel(ctrl, fixedNow)
+	m.Refresh()
+	s := m.Render(80, 24)
+	if !strings.Contains(screenRow(s, 22), "[y 認可]") {
+		t.Fatalf("button row = %q", screenRow(s, 22))
+	}
+	if strings.TrimSpace(screenRow(s, 23)) != "" {
+		t.Fatalf("bottom row should be blank: %q", screenRow(s, 23))
+	}
+	// The blank bottom row is not part of any button's hit area.
+	ranges, _ := m.buttonRanges()
+	x := (ranges[0][0] + ranges[0][1]) / 2
+	clickAt(m, x, 23)
+	if len(ctrl.decisions) != 0 {
+		t.Fatalf("click on blank bottom row decided: %+v", ctrl.decisions)
+	}
+	clickAt(m, x, 22)
+	if len(ctrl.decisions) != 1 {
+		t.Fatalf("click on the button row decided %d times", len(ctrl.decisions))
+	}
+}
+
 func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	ctrl := &fakeController{pending: []approval.Entry{testEntry("p1")}}
 	m := NewModel(ctrl, fixedNow)
@@ -378,7 +414,7 @@ func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	if row := screenRow(s, 1); !strings.Contains(row, "default cwd: ~/repos/purrmit") {
 		t.Fatalf("connection row 1 = %q", row)
 	}
-	if row := screenRow(s, 2); !strings.Contains(row, "command to connect: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net request") {
+	if row := screenRow(s, 2); !strings.Contains(row, "command to connect: ssh -T -p 22 agent@purrmit.tail2c8c7.ts.net hello") {
 		t.Fatalf("connection row 2 = %q", row)
 	}
 	if row := screenRow(s, 3); !strings.Contains(row, "[待ち (1)]") {
@@ -386,6 +422,9 @@ func TestModelShowsConnectionInfoAtTop(t *testing.T) {
 	}
 	if row := screenRow(s, 4); !strings.Contains(row, "p1") {
 		t.Fatalf("list row = %q", row)
+	}
+	if lines := m.connectionLines(); len(lines) != 3 {
+		t.Fatalf("connection info must be three lines, got %q", lines)
 	}
 	for y := 0; y < 24; y++ {
 		if StringWidth(screenRow(s, y)) > 80 {
@@ -471,8 +510,8 @@ func TestModelDecisionsInputAndConfirm(t *testing.T) {
 	m.HandleKey(Key{Kind: KeyBackspace})
 	m.HandleKey(Key{Kind: KeyRune, Rune: 'い'})
 	s := m.Render(80, 24)
-	if !strings.Contains(screenRow(s, 22), "拒否理由: りゆい") {
-		t.Fatalf("input line = %q", screenRow(s, 22))
+	if !strings.Contains(screenRow(s, 21), "拒否理由: りゆい") {
+		t.Fatalf("input line = %q", screenRow(s, 21))
 	}
 	m.HandleKey(Key{Kind: KeyEnter})
 	if len(ctrl.decisions) != 3 || ctrl.decisions[2] != (decisionCall{id: "p3", d: approval.DecisionDeny, text: "りゆい"}) {
@@ -489,8 +528,8 @@ func TestModelDecisionsInputAndConfirm(t *testing.T) {
 		t.Fatal("blank question must not be sent")
 	}
 	s = m.Render(80, 24)
-	if !strings.Contains(screenRow(s, 23), "質問文を入力してください") {
-		t.Fatalf("blank question status not shown: %q", screenRow(s, 23))
+	if !strings.Contains(screenRow(s, 22), "質問文を入力してください") {
+		t.Fatalf("blank question status not shown: %q", screenRow(s, 22))
 	}
 	for _, r := range "なぜ？" {
 		m.HandleKey(Key{Kind: KeyRune, Rune: r})
@@ -728,6 +767,15 @@ func TestLeaveTerminalRestores(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "\x1b[?1006l") || !strings.Contains(buf.String(), "\x1b[?1000l") {
 		t.Fatalf("cleanup sequence does not disable mouse reporting: %q", buf.String())
+	}
+	if !strings.Contains(enterScreenSeq, "\x1b[?1003h") {
+		t.Fatalf("enter sequence does not enable motion reporting: %q", enterScreenSeq)
+	}
+	if !strings.Contains(buf.String(), "\x1b[?1003l") {
+		t.Fatalf("cleanup sequence does not disable motion reporting: %q", buf.String())
+	}
+	if strings.Index(buf.String(), "\x1b[?1003l") > strings.Index(buf.String(), "\x1b[?1049l") {
+		t.Fatalf("motion reporting disabled after leaving the alternate screen: %q", buf.String())
 	}
 }
 
