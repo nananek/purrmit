@@ -808,6 +808,71 @@ func TestNumberedBodyIsBoldAndNumberIsPlain(t *testing.T) {
 	}
 }
 
+func TestDetailCwdValueIsBold(t *testing.T) {
+	rows := buildDetailRows(testEntry("p1"), false, fixedNow(), 80, 1)
+	var cwdRow *detailRow
+	for i := range rows {
+		if rows[i].text() == "cwd: /tmp/work" {
+			cwdRow = &rows[i]
+			break
+		}
+	}
+	if cwdRow == nil {
+		t.Fatalf("cwd row not found: %+v", rows)
+	}
+	if len(cwdRow.segments) != 2 {
+		t.Fatalf("cwd row segments = %d, want 2: %+v", len(cwdRow.segments), cwdRow.segments)
+	}
+	if seg := cwdRow.segments[0]; seg.text != "cwd: " || seg.attr != AttrNormal {
+		t.Fatalf("label segment = %+v, want text %q attr %v", seg, "cwd: ", AttrNormal)
+	}
+	if seg := cwdRow.segments[1]; seg.text != "/tmp/work" || seg.attr != AttrBold {
+		t.Fatalf("value segment = %+v, want text %q attr %v", seg, "/tmp/work", AttrBold)
+	}
+
+	long := "/very/long/path/that/keeps/going/and/going/work"
+	e := testEntry("p1")
+	e.Cwd = long
+	rows = buildDetailRows(e, false, fixedNow(), 30, 1)
+	start := -1
+	for i := range rows {
+		if strings.HasPrefix(rows[i].text(), "cwd: ") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("cwd row not found: %+v", rows)
+	}
+	var joined strings.Builder
+	continuations := 0
+	for i := start; i < len(rows); i++ {
+		row := rows[i]
+		if i > start {
+			if len(row.segments) != 2 || row.segments[0].text != strings.Repeat(" ", len("cwd: ")) || row.segments[0].attr != AttrNormal {
+				break
+			}
+			continuations++
+		}
+		if len(row.segments) != 2 {
+			t.Fatalf("cwd row segments = %d, want 2", len(row.segments))
+		}
+		if row.segments[0].attr != AttrNormal {
+			t.Fatalf("cwd label attr = %v, want %v", row.segments[0].attr, AttrNormal)
+		}
+		if row.segments[1].attr != AttrBold {
+			t.Fatalf("cwd value attr = %v, want %v", row.segments[1].attr, AttrBold)
+		}
+		joined.WriteString(row.segments[1].text)
+	}
+	if continuations == 0 {
+		t.Fatal("long cwd did not wrap to a continuation row")
+	}
+	if joined.String() != long {
+		t.Fatalf("bold cwd = %q, want %q", joined.String(), long)
+	}
+}
+
 func TestFileCommandDetail(t *testing.T) {
 	e := testEntry("f1")
 	e.Kind = "edit"
