@@ -244,6 +244,56 @@ func parseCustomID(value string) (action, id string, ok bool) {
 	return parts[0], parts[1], true
 }
 
+// interactionBinding says whether an interaction refers to a request this
+// process posted and, if so, whether that request is still open.
+type interactionBinding int
+
+const (
+	// bindingForeign means the interaction is not tied to a request this
+	// process posted (unknown request ID, wrong channel, or wrong message).
+	// Such interactions are ignored without any response.
+	bindingForeign interactionBinding = iota
+	// bindingResolved means the interaction belongs to a request this
+	// process posted that has already been decided.
+	bindingResolved
+	// bindingPending means the interaction belongs to an open request this
+	// process posted.
+	bindingPending
+)
+
+// bindInteraction decides, from the Service state and the interaction alone,
+// whether the interaction may act on the approval queue. Component
+// interactions must come from the configured channel and point at the message
+// this process posted for the request. Modal submissions carry no message, so
+// only the request state and the channel are checked.
+func (s *Service) bindInteraction(inter Interaction, id string) interactionBinding {
+	s.mu.Lock()
+	st := s.states[id]
+	if st == nil {
+		s.mu.Unlock()
+		return bindingForeign
+	}
+	messageID, resolved := st.messageID, st.resolved
+	s.mu.Unlock()
+
+	if inter.ChannelID == "" || inter.ChannelID != s.channelID {
+		return bindingForeign
+	}
+	switch inter.Type {
+	case InteractionTypeMessageComponent:
+		if messageID == "" || inter.Message == nil || inter.Message.ID != messageID {
+			return bindingForeign
+		}
+	case InteractionTypeModalSubmit:
+	default:
+		return bindingForeign
+	}
+	if resolved {
+		return bindingResolved
+	}
+	return bindingPending
+}
+
 func (s *Service) pendingEntry(id string) (approval.Entry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -297,6 +347,13 @@ func (s *Service) handleInteraction(ctx context.Context, inter Interaction) {
 }
 
 func (s *Service) handleDecision(ctx context.Context, inter Interaction, id string, decision approval.Decision) {
+	switch s.bindInteraction(inter, id) {
+	case bindingForeign:
+		return
+	case bindingResolved:
+		s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")
+		return
+	}
 	if err := s.queue.Decide(id, decision, ""); err != nil {
 		if errors.Is(err, approval.ErrNotPending) {
 			s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")
@@ -314,6 +371,13 @@ func (s *Service) handleDecision(ctx context.Context, inter Interaction, id stri
 }
 
 func (s *Service) handleQuestionButton(ctx context.Context, inter Interaction, id string) {
+	switch s.bindInteraction(inter, id) {
+	case bindingForeign:
+		return
+	case bindingResolved:
+		s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")
+		return
+	}
 	if _, ok := s.pendingEntry(id); !ok {
 		s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")
 		return
@@ -340,6 +404,13 @@ func (s *Service) handleQuestionButton(ctx context.Context, inter Interaction, i
 }
 
 func (s *Service) handleModalSubmit(ctx context.Context, inter Interaction, id string) {
+	switch s.bindInteraction(inter, id) {
+	case bindingForeign:
+		return
+	case bindingResolved:
+		s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")
+		return
+	}
 	entry, ok := s.pendingEntry(id)
 	if !ok {
 		s.respondEphemeral(ctx, inter, "この依頼はすでに終了しています")

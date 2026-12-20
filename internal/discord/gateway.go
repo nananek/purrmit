@@ -22,6 +22,25 @@ const (
 	gatewayOpHeartbeatAck   = 11
 )
 
+const (
+	// defaultHeartbeatIntervalMillis is used when a gateway Hello carries a
+	// heartbeat_interval outside the accepted range.
+	defaultHeartbeatIntervalMillis = 41250
+	minHeartbeatIntervalMillis     = 100
+	maxHeartbeatIntervalMillis     = 300000
+)
+
+// heartbeatIntervalFromMillis converts a gateway Hello heartbeat_interval
+// (milliseconds) to a duration, falling back to the default when the value is
+// out of range. Validating before the conversion keeps the multiplication from
+// overflowing, so time.NewTicker never receives a non-positive interval.
+func heartbeatIntervalFromMillis(ms int) time.Duration {
+	if ms < minHeartbeatIntervalMillis || ms > maxHeartbeatIntervalMillis {
+		ms = defaultHeartbeatIntervalMillis
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 type gatewayEnvelope struct {
 	Op int             `json:"op"`
 	D  json.RawMessage `json:"d,omitempty"`
@@ -181,10 +200,10 @@ func (g *Gateway) runOnce(ctx context.Context) error {
 	var helloData struct {
 		HeartbeatInterval int `json:"heartbeat_interval"`
 	}
-	if err := json.Unmarshal(hello.D, &helloData); err != nil || helloData.HeartbeatInterval <= 0 {
-		helloData.HeartbeatInterval = 41250
+	if err := json.Unmarshal(hello.D, &helloData); err != nil {
+		helloData.HeartbeatInterval = 0
 	}
-	heartbeatInterval := time.Duration(helloData.HeartbeatInterval) * time.Millisecond
+	heartbeatInterval := heartbeatIntervalFromMillis(helloData.HeartbeatInterval)
 
 	var writeMu sync.Mutex
 	send := func(v any) error {
