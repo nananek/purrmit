@@ -874,3 +874,180 @@ func TestFileCommandDetail(t *testing.T) {
 		}
 	}
 }
+
+func TestPendingTabBlinkOnNewArrival(t *testing.T) {
+	now := fixedNow()
+	ctrl := &fakeController{}
+	m := NewModel(ctrl, func() time.Time { return now })
+	m.Refresh()
+
+	// On the pending tab, an arrival is visible in place and does not blink.
+	ctrl.mu.Lock()
+	ctrl.pending = []approval.Entry{testEntry("p1")}
+	ctrl.mu.Unlock()
+	m.Refresh()
+	if m.pendingNoticeLit(now) {
+		t.Fatal("pending tab must not blink while it is open")
+	}
+
+	// Watch from the running tab: a new request starts the blink.
+	m.HandleKey(Key{Kind: KeyTab})
+	if m.active != TabRunning {
+		t.Fatalf("active = %v, want running", m.active)
+	}
+	ctrl.mu.Lock()
+	ctrl.pending = append(ctrl.pending, testEntry("p2"))
+	ctrl.mu.Unlock()
+	m.Refresh()
+	if !m.pendingNoticeLit(now) {
+		t.Fatal("new pending request did not start the blink")
+	}
+	l := layoutFor(80, 24)
+	pendingRange, _ := m.tabRanges()
+	s := m.Render(80, 24)
+	if row := screenRow(s, l.tabY); !strings.Contains(row, "[待ち (2)]") {
+		t.Fatalf("tab row = %q", row)
+	}
+	if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrYellow == 0 {
+		t.Fatalf("lit pending tab attr = %v, want attention color", attr)
+	}
+
+	// The attention color alternates off and on with the blink period.
+	now = now.Add(pendingNoticeHalfPeriod)
+	if m.pendingNoticeLit(now) {
+		t.Fatal("pending tab stayed lit past half period")
+	}
+	s = m.Render(80, 24)
+	if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrYellow != 0 {
+		t.Fatalf("unlit pending tab attr = %v, want no attention color", attr)
+	}
+	now = now.Add(pendingNoticeHalfPeriod)
+	if !m.pendingNoticeLit(now) {
+		t.Fatal("pending tab did not relight after full period")
+	}
+
+	// Opening the pending tab stops the blink, and stays stopped while open.
+	m.HandleKey(Key{Kind: KeyTab})
+	if m.active != TabPending || m.pendingNotice {
+		t.Fatalf("opening pending tab: active=%v notice=%v", m.active, m.pendingNotice)
+	}
+	ctrl.mu.Lock()
+	ctrl.pending = append(ctrl.pending, testEntry("p3"))
+	ctrl.mu.Unlock()
+	now = now.Add(time.Second)
+	m.Refresh()
+	s = m.Render(80, 24)
+	pendingRange, _ = m.tabRanges()
+	if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrYellow != 0 {
+		t.Fatalf("pending tab while open attr = %v, want no attention color", attr)
+	}
+
+	// Returning to running and receiving another request starts it again.
+	m.HandleKey(Key{Kind: KeyTab})
+	ctrl.mu.Lock()
+	ctrl.pending = append(ctrl.pending, testEntry("p4"))
+	ctrl.mu.Unlock()
+	m.Refresh()
+	s = m.Render(80, 24)
+	pendingRange, _ = m.tabRanges()
+	if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrYellow == 0 {
+		t.Fatalf("second arrival pending tab attr = %v, want attention color", attr)
+	}
+
+	// With reduced motion the color stays without blinking.
+	m.SetReducedMotion(true)
+	for _, d := range []time.Duration{0, pendingNoticeHalfPeriod, 2 * pendingNoticeHalfPeriod} {
+		now = now.Add(d)
+		s = m.Render(80, 24)
+		if attr := s.cells[l.tabY*s.W+pendingRange[0]].Attr; attr&AttrYellow == 0 {
+			t.Fatalf("reduced-motion pending tab attr at +%v = %v, want attention color", d, attr)
+		}
+	}
+}
+
+func TestCompletionStatusAutoClears(t *testing.T) {
+	now := fixedNow()
+	ctrl := &fakeController{pending: []approval.Entry{
+		testEntry("p1"), testEntry("p2"), testEntry("p3"), testEntry("p4"),
+	}}
+	m := NewModel(ctrl, func() time.Time { return now })
+	m.Refresh()
+
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if m.status != "認可しました" {
+		t.Fatalf("status = %q", m.status)
+	}
+	now = now.Add(statusTimeout - time.Second)
+	m.Refresh()
+	if m.status != "認可しました" {
+		t.Fatalf("completion status cleared too early: %q", m.status)
+	}
+
+	// A second approval restarts the countdown from its own time.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if m.status != "認可しました" {
+		t.Fatalf("status after second allow = %q", m.status)
+	}
+	now = now.Add(2 * time.Second)
+	m.Refresh()
+	if m.status != "認可しました" {
+		t.Fatalf("completion status cleared from the first action: %q", m.status)
+	}
+	now = now.Add(statusTimeout - 2*time.Second)
+	m.Refresh()
+	if m.status != "" {
+		t.Fatalf("completion status did not clear: %q", m.status)
+	}
+
+	// Deny and question results use the same timeout.
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'n'})
+	if m.status != "拒否しました" {
+		t.Fatalf("status after deny = %q", m.status)
+	}
+	now = now.Add(statusTimeout)
+	m.Refresh()
+	if m.status != "" {
+		t.Fatalf("deny status did not clear: %q", m.status)
+	}
+
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'q'})
+	m.HandleKey(Key{Kind: KeyRune, Rune: '質'})
+	m.HandleKey(Key{Kind: KeyEnter})
+	if m.status != "質問を送りました" {
+		t.Fatalf("status after question = %q", m.status)
+	}
+	now = now.Add(statusTimeout)
+	m.Refresh()
+	if m.status != "" {
+		t.Fatalf("question status did not clear: %q", m.status)
+	}
+
+	// Errors stay visible until the next action replaces them.
+	ctrl.pending = append(ctrl.pending, testEntry("p5"))
+	m.Refresh()
+	ctrl.decideErr = errors.New("queue error")
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'y'})
+	if !strings.Contains(m.status, "認可できませんでした") {
+		t.Fatalf("error status = %q", m.status)
+	}
+	now = now.Add(10 * time.Second)
+	m.Refresh()
+	if !strings.Contains(m.status, "認可できませんでした") {
+		t.Fatalf("error status must not auto-clear: %q", m.status)
+	}
+}
+
+func TestReducedMotionRequested(t *testing.T) {
+	for _, v := range []string{"1", "true", "YES", "on"} {
+		t.Setenv("PURRMIT_REDUCED_MOTION", v)
+		if !reducedMotionRequested() {
+			t.Fatalf("reducedMotionRequested() = false for %q", v)
+		}
+	}
+	for _, v := range []string{"", "0", "false"} {
+		t.Setenv("PURRMIT_REDUCED_MOTION", v)
+		if reducedMotionRequested() {
+			t.Fatalf("reducedMotionRequested() = true for %q", v)
+		}
+	}
+}

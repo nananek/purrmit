@@ -255,7 +255,7 @@ func (m *Model) handleWheel(ev MouseEvent, l layout) {
 		next := idx + delta
 		if idx >= 0 && next >= 0 && next < len(list) {
 			m.selected[m.active] = list[next].ID
-			m.status = ""
+			m.clearStatus()
 		}
 		return
 	}
@@ -266,7 +266,7 @@ func (m *Model) handleMousePress(ev MouseEvent, l layout, displayedTab Tab, disp
 	m.mousePress = nil
 	if m.mode == modeHelp {
 		m.mode = modeNormal
-		m.status = ""
+		m.clearStatus()
 		return
 	}
 	if action, ok := m.buttonAt(ev.X, ev.Y, l); ok {
@@ -286,11 +286,11 @@ func (m *Model) handleMousePress(ev MouseEvent, l layout, displayedTab Tab, disp
 		pending, running := m.tabRanges()
 		switch {
 		case ev.X >= pending[0] && ev.X < pending[1]:
-			m.active = TabPending
-			m.status = ""
+			m.setActiveTab(TabPending)
+			m.clearStatus()
 		case ev.X >= running[0] && ev.X < running[1]:
-			m.active = TabRunning
-			m.status = ""
+			m.setActiveTab(TabRunning)
+			m.clearStatus()
 		}
 		return
 	}
@@ -299,7 +299,7 @@ func (m *Model) handleMousePress(ev MouseEvent, l layout, displayedTab Tab, disp
 		i := m.listStart(l) + (ev.Y - l.listTop)
 		if i >= 0 && i < len(list) {
 			m.selected[m.active] = list[i].ID
-			m.status = ""
+			m.clearStatus()
 		}
 	}
 }
@@ -344,7 +344,7 @@ func (m *Model) runMouseAction(press *mousePress) {
 		m.requestExit()
 	case mouseActionHelp:
 		m.mode = modeHelp
-		m.status = ""
+		m.clearStatus()
 	case mouseActionConfirmYes:
 		// Reuse the keyboard confirmation paths so the checks and
 		// status messages stay identical.

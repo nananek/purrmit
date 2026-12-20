@@ -297,6 +297,18 @@ func leaveTerminal(out io.Writer, restore func()) {
 	restore()
 }
 
+// reducedMotionRequested reports whether the console should avoid blinking.
+// A terminal has no prefers-reduced-motion media query, so the user opts in
+// with PURRMIT_REDUCED_MOTION=1; the pending tab then keeps its attention
+// color instead of blinking.
+func reducedMotionRequested() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PURRMIT_REDUCED_MOTION"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 // Run runs the full-screen approval console until quit or ctx cancellation.
 func Run(ctx context.Context, ctrl Controller) error {
 	return RunWithConnection(ctx, ctrl, ConnectionInfo{})
@@ -342,6 +354,7 @@ func RunWithConnection(ctx context.Context, ctrl Controller, info ConnectionInfo
 	}
 	w, h := size()
 	model := NewModel(ctrl, time.Now)
+	model.SetReducedMotion(reducedMotionRequested())
 	model.SetConnection(info)
 	parser := &KeyParser{}
 	bytesCh := make(chan []byte, 8)
