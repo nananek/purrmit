@@ -154,7 +154,7 @@ func ReadAndValidate(r io.Reader, opts Options) (*Validated, *Error) {
 // validates it.
 func ReadAndValidateKind(r io.Reader, kind string, opts Options) (*Validated, *Error) {
 	if !IsKind(kind) {
-		return nil, invalid("unknown request kind")
+		return nil, invalid("unknown request kind: use request, fetch, create, or edit")
 	}
 	limit := maxRequestBytes(kind)
 	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
@@ -175,7 +175,7 @@ func Validate(data []byte, opts Options) (*Validated, *Error) {
 // ValidateKind validates one JSON request of the given kind from data.
 func ValidateKind(data []byte, kind string, opts Options) (*Validated, *Error) {
 	if !IsKind(kind) {
-		return nil, invalid("unknown request kind")
+		return nil, invalid("unknown request kind: use request, fetch, create, or edit")
 	}
 	if limit := maxRequestBytes(kind); len(data) > limit {
 		return nil, &Error{Code: CodeInvalidRequest, Message: fmt.Sprintf("request exceeds %d KiB", limit/1024)}

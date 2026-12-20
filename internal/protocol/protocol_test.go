@@ -298,6 +298,13 @@ func TestValidateFileKindErrors(t *testing.T) {
 			}
 		})
 	}
+	const unknownKindMsg = "unknown request kind: use request, fetch, create, or edit"
+	if _, perr := ValidateKind([]byte(`{"explanation":"a","target":"local","path":"x"}`), "delete", defaultOpts()); perr == nil || perr.Code != CodeInvalidRequest || perr.Message != unknownKindMsg {
+		t.Fatalf("ValidateKind unknown kind = %v", perr)
+	}
+	if _, perr := ReadAndValidateKind(strings.NewReader(`{"explanation":"a","target":"local","path":"x"}`), "delete", defaultOpts()); perr == nil || perr.Code != CodeInvalidRequest || perr.Message != unknownKindMsg {
+		t.Fatalf("ReadAndValidateKind unknown kind = %v", perr)
+	}
 }
 
 func TestFileRequestSizeLimit(t *testing.T) {
