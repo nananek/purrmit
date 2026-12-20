@@ -107,6 +107,20 @@ type Outcome struct {
 	Err      error
 }
 
+// Resolution describes how a pending request stopped waiting for a decision.
+// It is passed to Options.OnResolved after the queue lock is released.
+type Resolution struct {
+	Kind     OutcomeKind
+	Reason   string
+	Question string
+	At       time.Time
+}
+
+type resolvedEvent struct {
+	entry      Entry
+	resolution Resolution
+}
+
 type Pending struct {
 	ID        string
 	ExpiresAt time.Time
@@ -119,7 +133,14 @@ type Options struct {
 	Now             func() time.Time
 	Start           func(Submission) (executor.Handle, error)
 	Audit           *audit.Logger
-	OnNewPending    func()
+	// OnNewPending runs after a new request is added to the queue. It is
+	// called without the queue lock held.
+	OnNewPending func(Entry)
+	// OnResolved runs when a pending request leaves the queue for any
+	// reason (approved, denied, question, timeout, canceled, or start
+	// error). It is called without the queue lock held and at most once
+	// per request.
+	OnResolved func(Entry, Resolution)
 }
 
 type Queue struct {
@@ -170,17 +191,20 @@ func (q *Queue) Submit(sub Submission) (*Pending, error) {
 		return nil, ErrClosed
 	}
 	now := q.now()
-	q.expireLocked(now)
+	expired := q.expireLocked(now)
 	if len(q.pending) >= q.opts.MaxPending {
 		q.mu.Unlock()
+		q.notifyResolved(expired)
 		return nil, ErrBusy
 	}
 	if _, ok := q.pending[sub.ID]; ok {
 		q.mu.Unlock()
+		q.notifyResolved(expired)
 		return nil, fmt.Errorf("duplicate request id")
 	}
 	if _, ok := q.running[sub.ID]; ok {
 		q.mu.Unlock()
+		q.notifyResolved(expired)
 		return nil, fmt.Errorf("duplicate request id")
 	}
 	expires := now.Add(q.opts.ApprovalTimeout)
@@ -214,24 +238,28 @@ func (q *Queue) Submit(sub Submission) (*Pending, error) {
 	q.pendingOrder = append(q.pendingOrder, sub.ID)
 	q.logRequestLocked(entry)
 	q.mu.Unlock()
+	q.notifyResolved(expired)
 
 	if q.opts.OnNewPending != nil {
-		q.opts.OnNewPending()
+		q.opts.OnNewPending(entry)
 	}
 	return &Pending{ID: sub.ID, ExpiresAt: expires, Outcome: item.outcome}, nil
 }
 
 func (q *Queue) Expire() {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.closed {
+		q.mu.Unlock()
 		return
 	}
-	q.expireLocked(q.now())
+	expired := q.expireLocked(q.now())
+	q.mu.Unlock()
+	q.notifyResolved(expired)
 }
 
-func (q *Queue) expireLocked(now time.Time) {
+func (q *Queue) expireLocked(now time.Time) []resolvedEvent {
 	changed := false
+	var events []resolvedEvent
 	for _, id := range q.pendingOrder {
 		item, ok := q.pending[id]
 		if !ok {
@@ -243,10 +271,24 @@ func (q *Queue) expireLocked(now time.Time) {
 			changed = true
 			item.outcome <- Outcome{Kind: OutcomeTimeout, ID: id}
 			q.logDecisionLocked(id, "timeout", "", "", now)
+			events = append(events, resolvedEvent{
+				entry:      item.entry,
+				resolution: Resolution{Kind: OutcomeTimeout, At: now},
+			})
 		}
 	}
 	if changed {
 		q.pendingOrder = filterOrder(q.pendingOrder, q.pending)
+	}
+	return events
+}
+
+func (q *Queue) notifyResolved(events []resolvedEvent) {
+	if q.opts.OnResolved == nil {
+		return
+	}
+	for _, ev := range events {
+		q.opts.OnResolved(ev.entry, ev.resolution)
 	}
 }
 
@@ -270,10 +312,11 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 
 	q.mu.Lock()
 	now := q.now()
-	q.expireLocked(now)
+	expired := q.expireLocked(now)
 	item, ok := q.pending[id]
 	if !ok || item == nil {
 		q.mu.Unlock()
+		q.notifyResolved(expired)
 		return ErrNotPending
 	}
 	delete(q.pending, id)
@@ -284,11 +327,21 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 		item.outcome <- Outcome{Kind: OutcomeDeny, ID: id, Reason: text}
 		q.logDecisionLocked(id, "denied", text, "", now)
 		q.mu.Unlock()
+		q.notifyResolved(expired)
+		q.notifyResolved([]resolvedEvent{{
+			entry:      item.entry,
+			resolution: Resolution{Kind: OutcomeDeny, Reason: text, At: now},
+		}})
 		return nil
 	case DecisionQuestion:
 		item.outcome <- Outcome{Kind: OutcomeQuestion, ID: id, Question: text}
 		q.logDecisionLocked(id, "question", "", text, now)
 		q.mu.Unlock()
+		q.notifyResolved(expired)
+		q.notifyResolved([]resolvedEvent{{
+			entry:      item.entry,
+			resolution: Resolution{Kind: OutcomeQuestion, Question: text, At: now},
+		}})
 		return nil
 	case DecisionAllow:
 		q.logDecisionLocked(id, "approved", "", "", now)
@@ -315,6 +368,11 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 			done := q.now()
 			q.mu.Unlock()
 			q.logExecutionError(id, done, startErr)
+			q.notifyResolved(expired)
+			q.notifyResolved([]resolvedEvent{{
+				entry:      item.entry,
+				resolution: Resolution{Kind: OutcomeStartError, Reason: startErr.Error(), At: done},
+			}})
 			item.outcome <- Outcome{Kind: OutcomeStartError, ID: id, Err: startErr}
 			return nil
 		}
@@ -327,12 +385,18 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 		q.runningOrder = append(q.runningOrder, id)
 		q.signalRunningChangedLocked()
 		q.mu.Unlock()
+		q.notifyResolved(expired)
+		q.notifyResolved([]resolvedEvent{{
+			entry:      item.entry,
+			resolution: Resolution{Kind: OutcomeAllow, At: startedAt},
+		}})
 
 		go q.watchExecution(id, handle)
 		item.outcome <- Outcome{Kind: OutcomeAllow, ID: id, Handle: handle}
 		return nil
 	}
 	q.mu.Unlock()
+	q.notifyResolved(expired)
 	return fmt.Errorf("unknown decision")
 }
 func (q *Queue) watchExecution(id string, handle executor.Handle) {
@@ -353,20 +417,28 @@ func (q *Queue) signalRunningChangedLocked() {
 
 func (q *Queue) Cancel(id string) bool {
 	q.mu.Lock()
-	defer q.mu.Unlock()
 	if q.closed {
+		q.mu.Unlock()
 		return false
 	}
 	now := q.now()
-	q.expireLocked(now)
+	expired := q.expireLocked(now)
 	item, ok := q.pending[id]
 	if !ok {
+		q.mu.Unlock()
+		q.notifyResolved(expired)
 		return false
 	}
 	delete(q.pending, id)
 	q.pendingOrder = filterOrder(q.pendingOrder, q.pending)
 	item.outcome <- Outcome{Kind: OutcomeCanceled, ID: id}
 	q.logDecisionLocked(id, "canceled", "", "", now)
+	q.mu.Unlock()
+	q.notifyResolved(expired)
+	q.notifyResolved([]resolvedEvent{{
+		entry:      item.entry,
+		resolution: Resolution{Kind: OutcomeCanceled, At: now},
+	}})
 	return true
 }
 
@@ -401,9 +473,9 @@ func (q *Queue) Interrupt(id string, sig Signal) error {
 
 func (q *Queue) Pending() []Entry {
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	var expired []resolvedEvent
 	if !q.closed {
-		q.expireLocked(q.now())
+		expired = q.expireLocked(q.now())
 	}
 	out := make([]Entry, 0, len(q.pendingOrder))
 	for _, id := range q.pendingOrder {
@@ -411,6 +483,8 @@ func (q *Queue) Pending() []Entry {
 			out = append(out, item.entry)
 		}
 	}
+	q.mu.Unlock()
+	q.notifyResolved(expired)
 	return out
 }
 
@@ -440,18 +514,25 @@ func (q *Queue) Shutdown(grace time.Duration) {
 	}
 	q.closed = true
 	now := q.now()
+	var resolved []resolvedEvent
 	for _, id := range q.pendingOrder {
 		item, ok := q.pending[id]
 		if !ok {
 			continue
 		}
 		delete(q.pending, id)
-		item.outcome <- Outcome{Kind: OutcomeDeny, ID: id, Reason: "purrmit が終了したため拒否しました"}
-		q.logDecisionLocked(id, "denied", "purrmit が終了したため拒否しました", "", now)
+		reason := "purrmit が終了したため拒否しました"
+		item.outcome <- Outcome{Kind: OutcomeDeny, ID: id, Reason: reason}
+		q.logDecisionLocked(id, "denied", reason, "", now)
+		resolved = append(resolved, resolvedEvent{
+			entry:      item.entry,
+			resolution: Resolution{Kind: OutcomeDeny, Reason: reason, At: now},
+		})
 	}
 	q.pendingOrder = nil
 	ids := append([]string(nil), q.runningOrder...)
 	q.mu.Unlock()
+	q.notifyResolved(resolved)
 
 	for _, id := range ids {
 		_ = q.interruptForShutdown(id, SignalINT)

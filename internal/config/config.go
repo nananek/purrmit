@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +28,7 @@ const (
 	DefaultMaxPending         = 32
 	MinApprovalTimeoutSec     = 60
 	MaxApprovalTimeoutSec     = 3600
+	DefaultDiscordBaseURL     = "https://discord.com/api/v10"
 )
 
 type Config struct {
@@ -40,7 +42,23 @@ type Config struct {
 	MaxConnections        int               `json:"max_connections"`
 	MaxPending            int               `json:"max_pending"`
 	NotifyCommand         []string          `json:"notify_command"`
+	Discord               DiscordConfig     `json:"discord"`
 	Targets               map[string]Target `json:"targets"`
+}
+
+// DiscordConfig configures optional approval notifications on Discord or a
+// Discord-compatible service. BaseURL is the REST API base URL including the
+// version segment (for example https://discord.com/api/v10). Leaving either
+// TokenFile or ChannelID empty disables the integration.
+type DiscordConfig struct {
+	BaseURL   string `json:"base_url"`
+	TokenFile string `json:"token_file"`
+	ChannelID string `json:"channel_id"`
+}
+
+// Enabled reports whether the Discord integration is configured.
+func (d DiscordConfig) Enabled() bool {
+	return d.TokenFile != "" || d.ChannelID != ""
 }
 
 type TailscaleConfig struct {
@@ -194,6 +212,9 @@ func defaults(home string) *Config {
 		MaxExecTimeoutSec:     DefaultMaxExecTimeoutSec,
 		MaxConnections:        DefaultMaxConnections,
 		MaxPending:            DefaultMaxPending,
+		Discord: DiscordConfig{
+			BaseURL: DefaultDiscordBaseURL,
+		},
 	}
 }
 
@@ -244,6 +265,7 @@ func (c *Config) expandPaths(home string) {
 	c.Tailscale.AuthKeyFile = expandHome(c.Tailscale.AuthKeyFile, home)
 	c.AuthorizedKeysFile = expandHome(c.AuthorizedKeysFile, home)
 	c.StateDir = expandHome(c.StateDir, home)
+	c.Discord.TokenFile = expandHome(c.Discord.TokenFile, home)
 	for name, t := range c.Targets {
 		t.Cwd = expandHome(t.Cwd, home)
 		c.Targets[name] = t
@@ -332,6 +354,9 @@ func (c *Config) Validate() error {
 				return fmt.Errorf("notify_command must not contain NUL")
 			}
 		}
+	}
+	if err := validateDiscord(c.Discord); err != nil {
+		return err
 	}
 	if len(c.Targets) < 1 {
 		return fmt.Errorf("targets must contain at least one target")
@@ -433,6 +458,40 @@ func validateTarget(name string, t Target) error {
 		}
 	default:
 		return fmt.Errorf("target %q: unknown type %q", name, t.Type)
+	}
+	return nil
+}
+
+func validateDiscord(d DiscordConfig) error {
+	if d.BaseURL == "" {
+		return fmt.Errorf("discord.base_url must not be empty")
+	}
+	u, err := url.Parse(d.BaseURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("discord.base_url must be an http(s) URL without query or fragment")
+	}
+	if d.TokenFile == "" && d.ChannelID == "" {
+		return nil
+	}
+	if d.TokenFile == "" || d.ChannelID == "" {
+		return fmt.Errorf("discord.token_file and discord.channel_id must both be set")
+	}
+	if len(d.ChannelID) > 128 || strings.ContainsAny(d.ChannelID, " \t\r\n") || !utf8.ValidString(d.ChannelID) {
+		return fmt.Errorf("discord.channel_id must be a non-empty ID without whitespace")
+	}
+	info, err := os.Stat(d.TokenFile)
+	if err != nil {
+		return fmt.Errorf("discord.token_file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("discord.token_file must be a regular file")
+	}
+	perm := info.Mode().Perm()
+	if perm != 0o600 && perm != 0o400 {
+		return fmt.Errorf("discord.token_file must have mode 0600 or 0400")
+	}
+	if err := checkOwner(info); err != nil {
+		return fmt.Errorf("discord.token_file: %w", err)
 	}
 	return nil
 }

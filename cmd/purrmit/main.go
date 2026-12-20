@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log"
 	"os"
 	"os/signal"
 	"os/user"
@@ -17,6 +18,7 @@ import (
 	"github.com/nananek/purrmit/internal/audit"
 	"github.com/nananek/purrmit/internal/config"
 	"github.com/nananek/purrmit/internal/console"
+	"github.com/nananek/purrmit/internal/discord"
 	"github.com/nananek/purrmit/internal/executor"
 	"github.com/nananek/purrmit/internal/fileop"
 	"github.com/nananek/purrmit/internal/protocol"
@@ -103,7 +105,21 @@ func run(args []string) error {
 	}
 	defer auditLog.Close()
 
+	var discordClient *discord.Client
+	if cfg.Discord.Enabled() {
+		token, err := discord.ReadBotToken(cfg.Discord.TokenFile)
+		if err != nil {
+			return err
+		}
+		discordClient, err = discord.NewClient(cfg.Discord.BaseURL, token)
+		token = ""
+		if err != nil {
+			return err
+		}
+	}
+
 	runner := executor.NewRunner()
+	var discordSvc *discord.Service
 	queue := approval.New(approval.Options{
 		MaxPending:      cfg.MaxPending,
 		ApprovalTimeout: time.Duration(cfg.ApprovalTimeoutSec) * time.Second,
@@ -126,19 +142,31 @@ func run(args []string) error {
 				Timeout:    time.Duration(sub.Snapshot.TimeoutSec) * time.Second,
 			})
 		},
-		OnNewPending: func() {
-			if len(cfg.NotifyCommand) == 0 {
-				return
+		OnNewPending: func(entry approval.Entry) {
+			if len(cfg.NotifyCommand) > 0 {
+				args := append([]string(nil), cfg.NotifyCommand...)
+				go func() {
+					_ = console.RunNotify(args)
+				}()
 			}
-			args := append([]string(nil), cfg.NotifyCommand...)
-			go func() {
-				_ = console.RunNotify(args)
-			}()
+			if discordSvc != nil {
+				discordSvc.OnPending(entry)
+			}
+		},
+		OnResolved: func(entry approval.Entry, res approval.Resolution) {
+			if discordSvc != nil {
+				discordSvc.OnResolved(entry, res)
+			}
 		},
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	if discordClient != nil {
+		discordSvc = discord.NewService(discordClient, cfg.Discord.ChannelID, queue, log.New(os.Stderr, "purrmit: discord: ", log.LstdFlags))
+		discordSvc.Start(ctx)
+		defer discordSvc.Close()
+	}
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer signal.Stop(sigCh)
