@@ -1,0 +1,40 @@
+diff --git a/cmd/admin/bot.go b/cmd/admin/bot.go
+index 81623e6..7fa467e 100644
+--- a/cmd/admin/bot.go
++++ b/cmd/admin/bot.go
+@@ -1392,6 +1392,9 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	var body struct {
+ 		CustomID string `json:"custom_id"`
++		// Type と Data はテスト用の拡張。5 (MODAL_SUBMIT) を送るときに使う。
++		Type int             `json:"type"`
++		Data json.RawMessage `json:"data"`
+ 	}
+ 	if err := decodeJSON(w, r, &body, maxSmallBody); err != nil {
+ 		return
+@@ -1413,7 +1416,7 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "message not found"})
+ 		return
+ 	}
+-	if !messageHasCustomID(m.Components, body.CustomID) {
++	if body.Type != 5 && !messageHasCustomID(m.Components, body.CustomID) {
+ 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown_component"})
+ 		return
+ 	}
+@@ -1465,6 +1468,16 @@ func (s *server) interactMessage(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	payload := objs.InteractionPayload(rec, token, m)
++	if body.Type == 5 {
++		payload["type"] = 5
++		var data any
++		if err := json.Unmarshal(body.Data, &data); err != nil {
++			_ = db.DeleteInteraction(s.db, interactionID)
++			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad data"})
++			return
++		}
++		payload["data"] = data
++	}
+ 	if hub.DispatchToBot("INTERACTION_CREATE", targetBotID, payload) == 0 {
+ 		_ = db.DeleteInteraction(s.db, interactionID)
+ 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "bot_not_connected"})

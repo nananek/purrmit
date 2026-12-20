@@ -126,12 +126,21 @@ auth key は、起動のたびにノードを登録するために使います�
 | `max_connections` | `16` | 同時に受け付ける SSH 接続数 |
 | `max_pending` | `32` | 認可待ちにできるリクエスト数 |
 | `notify_command` | なし | 認可待ちのリクエストが増えたときに実行する引数配列。シェルは介さない。任意 |
+| `discord.base_url` | `https://discord.com/api/v10` | Discord API のベース URL。Discord 互換サービスを使うときだけ変更する |
+| `discord.token_file` | なし | Bot トークンを 1 行書いたファイル。`discord.channel_id` と両方を設定したときだけ連携が有効になる |
+| `discord.channel_id` | なし | 承認依頼を投稿するチャンネルの ID |
 | `targets` | なし（必須） | 実行場所の定義。最低 1 件 |
 
 `targets` の書き方は次のとおりです。ターゲット名には英数字・ハイフン・アンダースコアを使えます。先頭の文字は英数字にしてください。
 
 - `type: "local"`: 手元のマシン（ゲートウェイ）で実行します。任意で既定の `cwd`（作業ディレクトリ）を指定できます。
 - `type: "ssh"`: SSH でログインするマシンで実行します。`destination` に `user@host` または `~/.ssh/config` のホスト別名を書きます。任意で `port`（1〜65535）と既定の `cwd` を指定できます。先頭が `-` の値や、空白・制御文字・NUL を含む値は使えません。
+
+### Discord 連携
+
+`discord.token_file` と `discord.channel_id` を設定すると、認可待ちのリクエストを Discord のチャンネルへも投稿します。投稿には説明、ターゲット、作業ディレクトリ、コマンド全文が入り、承認・拒否・質問のボタンが付きます。ボタンで回答すると認可画面にも反映され、先に回答した方が採用されます。質問のボタンからはモーダルで回答を返せます。
+
+接続先は既定では本物の Discord です。noticord のような Discord 互換サービスを使うときは、`discord.base_url` にそのサービスの API ベース URL を設定します。Bot トークンは設定ファイルへ直接書かず、`token_file` にファイルを指定します。
 
 ### 起動する
 

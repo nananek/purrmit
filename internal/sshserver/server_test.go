@@ -120,7 +120,7 @@ func newTestEnv(t *testing.T, approvalTimeout time.Duration, maxPending int) *te
 				Timeout:    time.Duration(sub.Snapshot.TimeoutSec) * time.Second,
 			})
 		},
-		OnNewPending: func() {
+		OnNewPending: func(approval.Entry) {
 			env.policyMu.Lock()
 			p := env.policy
 			env.policyMu.Unlock()
