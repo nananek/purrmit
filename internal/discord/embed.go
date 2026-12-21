@@ -35,7 +35,7 @@ func pendingComponents(id string) []Component {
 	}}
 }
 
-func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
+func buildEmbed(e approval.Entry, res *approval.Resolution, splitLongBlocks bool) Embed {
 	status := "承認待ち"
 	title := "purrmit 承認依頼"
 	color := embedColorPending
@@ -112,9 +112,10 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 	add("cwd", inlineCode(e.Cwd), false)
 	add("期限", expiry, true)
 
-	// Each long value goes into a single fenced field. Truncate it when it
-	// exceeds the field value or remaining embed total limit, so the embed
-	// stays within Discord's limits.
+	// Long values go into a single fenced field by default, truncated when
+	// they exceed the field value or remaining embed total limit. When
+	// splitLongBlocks is enabled, they are split across continuation fields
+	// instead, with the same limits enforced.
 	addLong := func(name, value, lang string) {
 		if value == "" {
 			return
@@ -123,8 +124,39 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 			return
 		}
 		overhead := len("```") + len(lang) + 1 + 1 + len("```")
-		fieldName := truncateRunes(name, embedMaxFieldName)
 		content := neutralizeFences(value)
+		if splitLongBlocks {
+			chunks := splitRunes(content, embedMaxFieldValue-overhead)
+			for i, chunk := range chunks {
+				if len(fields) >= embedMaxFields {
+					break
+				}
+				fieldName := name
+				if i > 0 {
+					fieldName = name + "（続き）"
+				}
+				fieldName = truncateRunes(fieldName, embedMaxFieldName)
+				fieldValue := fencedBlock(lang, chunk)
+				cost := runeLen(fieldName) + runeLen(fieldValue)
+				remaining := embedMaxTotal - used
+				if cost > remaining {
+					// Truncate the last chunk that fits and mark that the rest
+					// was omitted, as required by Discord's embed limits.
+					suffix := "…（以下省略）"
+					room := remaining - runeLen(fieldName) - overhead - runeLen(suffix)
+					if room > 0 {
+						fieldValue = fencedBlock(lang, truncateRunes(chunk, room)+suffix)
+						fields = append(fields, EmbedField{Name: fieldName, Value: fieldValue})
+						used += runeLen(fieldName) + runeLen(fieldValue)
+					}
+					break
+				}
+				fields = append(fields, EmbedField{Name: fieldName, Value: fieldValue})
+				used += cost
+			}
+			return
+		}
+		fieldName := truncateRunes(name, embedMaxFieldName)
 		room := embedMaxFieldValue - overhead
 		if remaining := embedMaxTotal - used - runeLen(fieldName) - overhead; remaining < room {
 			room = remaining
@@ -221,4 +253,21 @@ func truncateRunes(s string, max int) string {
 		return "…"
 	}
 	return string(r[:max-1]) + "…"
+}
+
+func splitRunes(s string, max int) []string {
+	if max <= 0 || s == "" {
+		return nil
+	}
+	r := []rune(s)
+	var out []string
+	for len(r) > 0 {
+		n := max
+		if len(r) < n {
+			n = len(r)
+		}
+		out = append(out, string(r[:n]))
+		r = r[n:]
+	}
+	return out
 }

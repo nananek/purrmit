@@ -163,7 +163,7 @@ func run(args []string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if discordClient != nil {
-		discordSvc = discord.NewService(discordClient, cfg.Discord.ChannelID, queue, log.New(os.Stderr, "purrmit: discord: ", log.LstdFlags))
+		discordSvc = discord.NewService(discordClient, cfg.Discord.ChannelID, queue, cfg.Discord.SplitLongBlocks, log.New(os.Stderr, "purrmit: discord: ", log.LstdFlags))
 		discordSvc.Start(ctx)
 		defer discordSvc.Close()
 	}

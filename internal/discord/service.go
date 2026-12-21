@@ -31,11 +31,12 @@ type requestState struct {
 // Service mirrors approval requests to a Discord channel and routes button
 // and modal interactions back into the approval queue.
 type Service struct {
-	client    *Client
-	channelID string
-	queue     Decider
-	logger    *log.Logger
-	gateway   *Gateway
+	client          *Client
+	channelID       string
+	queue           Decider
+	splitLongBlocks bool
+	logger          *log.Logger
+	gateway         *Gateway
 
 	mu     sync.Mutex
 	states map[string]*requestState
@@ -45,19 +46,20 @@ type Service struct {
 	closed bool
 }
 
-func NewService(client *Client, channelID string, queue Decider, logger *log.Logger) *Service {
+func NewService(client *Client, channelID string, queue Decider, splitLongBlocks bool, logger *log.Logger) *Service {
 	if logger == nil {
 		logger = log.New(io.Discard, "", 0)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Service{
-		client:    client,
-		channelID: channelID,
-		queue:     queue,
-		logger:    logger,
-		states:    make(map[string]*requestState),
-		ctx:       ctx,
-		cancel:    cancel,
+		client:          client,
+		channelID:       channelID,
+		queue:           queue,
+		splitLongBlocks: splitLongBlocks,
+		logger:          logger,
+		states:          make(map[string]*requestState),
+		ctx:             ctx,
+		cancel:          cancel,
 	}
 }
 
@@ -145,7 +147,7 @@ func (s *Service) OnPending(e approval.Entry) {
 
 func (s *Service) publish(ctx context.Context, id string, st *requestState) {
 	req := MessageRequest{
-		Embeds:     []Embed{buildEmbed(st.entry, nil)},
+		Embeds:     []Embed{buildEmbed(st.entry, nil, s.splitLongBlocks)},
 		Components: pendingComponents(id),
 	}
 	msg, err := s.client.CreateMessage(ctx, s.channelID, req)
@@ -206,7 +208,7 @@ func (s *Service) OnResolved(e approval.Entry, res approval.Resolution) {
 
 func (s *Service) editFinal(ctx context.Context, id string, st *requestState, res approval.Resolution) {
 	edit := MessageEdit{
-		Embeds:     []Embed{buildEmbed(st.entry, &res)},
+		Embeds:     []Embed{buildEmbed(st.entry, &res, s.splitLongBlocks)},
 		Components: []Component{},
 	}
 	if _, err := s.client.EditMessage(ctx, s.channelID, st.messageID, edit); err != nil {
@@ -432,7 +434,7 @@ func (s *Service) handleModalSubmit(ctx context.Context, inter Interaction, id s
 	}
 	res := approval.Resolution{Kind: approval.OutcomeQuestion, Question: value, At: time.Now().UTC()}
 	data := InteractionMessageData{
-		Embeds:     []Embed{buildEmbed(entry, &res)},
+		Embeds:     []Embed{buildEmbed(entry, &res, s.splitLongBlocks)},
 		Components: []Component{},
 	}
 	if err := s.respond(ctx, inter, ResponseUpdateMessage, data); err != nil && ctx.Err() == nil {
