@@ -562,14 +562,6 @@ func ValidateQuestionText(text string) error {
 	return validateSingleLine(text)
 }
 
-// ValidateReasonText validates a single-line denial reason from the console.
-func ValidateReasonText(text string) error {
-	if len(text) > MaxExplanationLen {
-		return fmt.Errorf("reason exceeds 4096 bytes")
-	}
-	return validateSingleLine(text)
-}
-
 func validateSingleLine(text string) error {
 	if !utf8.ValidString(text) {
 		return fmt.Errorf("text is not valid UTF-8")

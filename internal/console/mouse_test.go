@@ -236,16 +236,16 @@ func TestModelMouseButtons(t *testing.T) {
 		t.Fatalf("decisions = %+v", ctrl.decisions)
 	}
 
-	// Reason button opens input; Enter button confirms it.
-	clickButton(t, m, mouseActionReason)
-	if m.mode != modeInputReason {
+	// Question button opens input, then Enter confirms it.
+	clickButton(t, m, mouseActionQuestion)
+	if m.mode != modeInputQuestion {
 		t.Fatalf("mode = %v", m.mode)
 	}
-	for _, r := range "だめ" {
+	for _, r := range "なぜ？" {
 		m.HandleKey(Key{Kind: KeyRune, Rune: r})
 	}
 	clickButton(t, m, mouseActionInputConfirm)
-	if len(ctrl.decisions) != 2 || ctrl.decisions[1] != (decisionCall{id: "p2", d: approval.DecisionDeny, text: "だめ"}) {
+	if len(ctrl.decisions) != 2 || ctrl.decisions[1] != (decisionCall{id: "p2", d: approval.DecisionQuestion, text: "なぜ？"}) {
 		t.Fatalf("decisions = %+v", ctrl.decisions)
 	}
 
