@@ -129,6 +129,7 @@ auth key は、起動のたびにノードを登録するために使います�
 | `discord.base_url` | `https://discord.com/api/v10` | Discord API のベース URL。Discord 互換サービスを使うときだけ変更する |
 | `discord.token_file` | なし | Bot トークンを 1 行書いたファイル。`discord.channel_id` と両方を設定したときだけ連携が有効になる |
 | `discord.channel_id` | なし | 承認依頼を投稿するチャンネルの ID |
+| `discord.split_long_blocks` | `false` | 長いコードブロックを複数のフィールドに分割するかどうか。`false` のときは 1 つのフィールドに収め、収まらない部分を省略する |
 | `targets` | なし（必須） | 実行場所の定義。最低 1 件 |
 
 `targets` の書き方は次のとおりです。ターゲット名には英数字・ハイフン・アンダースコアを使えます。先頭の文字は英数字にしてください。

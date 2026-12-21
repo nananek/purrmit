@@ -569,7 +569,7 @@ func TestDiscordApprovalFlowWithNoticord(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	svc = discord.NewService(client, channelID, queue, log.New(os.Stderr, "e2e purrmit discord: ", log.LstdFlags))
+	svc = discord.NewService(client, channelID, queue, false, log.New(os.Stderr, "e2e purrmit discord: ", log.LstdFlags))
 	svc.Start(ctx)
 	defer svc.Close()
 

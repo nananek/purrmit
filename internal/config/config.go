@@ -51,9 +51,10 @@ type Config struct {
 // version segment (for example https://discord.com/api/v10). Leaving either
 // TokenFile or ChannelID empty disables the integration.
 type DiscordConfig struct {
-	BaseURL   string `json:"base_url"`
-	TokenFile string `json:"token_file"`
-	ChannelID string `json:"channel_id"`
+	BaseURL         string `json:"base_url"`
+	TokenFile       string `json:"token_file"`
+	ChannelID       string `json:"channel_id"`
+	SplitLongBlocks bool   `json:"split_long_blocks"`
 }
 
 // Enabled reports whether the Discord integration is configured.

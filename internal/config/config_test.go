@@ -72,6 +72,22 @@ func TestParseDefaultsAndPaths(t *testing.T) {
 	if cfg.Targets["prod"].Destination != "deploy@prod.example" || cfg.Targets["prod"].Port != 0 {
 		t.Fatalf("target prod = %+v", cfg.Targets["prod"])
 	}
+	if cfg.Discord.SplitLongBlocks {
+		t.Fatalf("default discord.split_long_blocks = true, want false")
+	}
+}
+
+func TestDiscordSplitLongBlocksConfig(t *testing.T) {
+	dir := t.TempDir()
+	authPath := writeAuthKey(t, dir, 0o600)
+	raw := strings.Replace(baseJSON(authPath), `"ssh_user": "agent",`, `"ssh_user": "agent", "discord": {"split_long_blocks": true},`, 1)
+	cfg, err := Parse([]byte(raw))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	if !cfg.Discord.SplitLongBlocks {
+		t.Fatalf("discord.split_long_blocks = false, want true")
+	}
 }
 
 func TestDefaultListenPortIs22(t *testing.T) {

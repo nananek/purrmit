@@ -105,6 +105,11 @@ func (d *decideRecorder) recorded() []decideCall {
 // recording decider. No Gateway is started.
 func newTestService(t *testing.T, channelID string) (*Service, *testREST, *decideRecorder) {
 	t.Helper()
+	return newTestServiceWithSplit(t, channelID, false)
+}
+
+func newTestServiceWithSplit(t *testing.T, channelID string, splitLongBlocks bool) (*Service, *testREST, *decideRecorder) {
+	t.Helper()
 	rest := &testREST{channelID: channelID}
 	srv := httptest.NewServer(rest)
 	t.Cleanup(srv.Close)
@@ -113,7 +118,7 @@ func newTestService(t *testing.T, channelID string) (*Service, *testREST, *decid
 		t.Fatal(err)
 	}
 	decider := &decideRecorder{}
-	svc := NewService(client, channelID, decider, nil)
+	svc := NewService(client, channelID, decider, splitLongBlocks, nil)
 	t.Cleanup(svc.Close)
 	return svc, rest, decider
 }
@@ -157,6 +162,56 @@ func modalInteraction(id, channelID string) Interaction {
 				Components: []Component{{Type: ComponentTextInput, CustomID: "question", Value: "why?"}},
 			}},
 		},
+	}
+}
+
+func TestPublishHonorsSplitLongBlocksOption(t *testing.T) {
+	command := strings.Repeat("echo hello; ", 300)
+	for _, split := range []bool{false, true} {
+		name := "split off"
+		if split {
+			name = "split on"
+		}
+		t.Run(name, func(t *testing.T) {
+			svc, rest, _ := newTestServiceWithSplit(t, testChannelID, split)
+			entry := approval.Entry{
+				ID:          testRequestID,
+				Explanation: "目的: テストです。",
+				TargetName:  "local",
+				Cwd:         "/tmp",
+				Command:     command,
+			}
+			svc.publish(context.Background(), entry.ID, &requestState{entry: entry})
+
+			calls := rest.recorded()
+			if len(calls) != 1 {
+				t.Fatalf("REST calls = %d, want 1", len(calls))
+			}
+			var req MessageRequest
+			if err := json.Unmarshal(calls[0].Body, &req); err != nil {
+				t.Fatalf("decode message request: %v", err)
+			}
+			if len(req.Embeds) != 1 {
+				t.Fatalf("embeds = %d, want 1", len(req.Embeds))
+			}
+			found := 0
+			continuations := 0
+			for _, f := range req.Embeds[0].Fields {
+				if strings.HasPrefix(f.Name, "コマンド") {
+					found++
+				}
+				if f.Name == "コマンド（続き）" {
+					continuations++
+				}
+			}
+			if split {
+				if found < 2 || continuations == 0 {
+					t.Fatalf("split option did not reach embed building: fields=%d continuations=%d", found, continuations)
+				}
+			} else if found != 1 || continuations != 0 {
+				t.Fatalf("default embed should keep one command field: fields=%d continuations=%d", found, continuations)
+			}
+		})
 	}
 }
 
