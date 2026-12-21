@@ -108,7 +108,7 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 		}
 		add("結果", detail, false)
 	}
-	add("ターゲット", e.TargetName, true)
+	add("ターゲット", inlineCode(e.TargetName), true)
 	add("cwd", inlineCode(e.Cwd), false)
 	add("期限", expiry, true)
 

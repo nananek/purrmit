@@ -34,6 +34,11 @@ func TestBuildEmbedFencesPurposeCwdAndCommand(t *testing.T) {
 		t.Errorf("description lost the explanation: %q", embed.Description)
 	}
 
+	target := fieldByName(t, embed, "ターゲット")
+	if target.Value != "`local`" {
+		t.Errorf("target is not inline code: %q", target.Value)
+	}
+
 	cwd := fieldByName(t, embed, "cwd")
 	if cwd.Value != "`/home/kts_sz/repos/purrmit`" {
 		t.Errorf("cwd is not inline code: %q", cwd.Value)
