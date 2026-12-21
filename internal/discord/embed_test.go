@@ -22,7 +22,7 @@ func TestBuildEmbedFencesPurposeCwdAndCommand(t *testing.T) {
 	entry := approval.Entry{
 		Explanation: "目的: テストです。\n内容: 状態を表示します。",
 		TargetName:  "local",
-		Cwd:         "/home/kts_sz/repos/purrmit",
+		Cwd:         "/srv/repos/purrmit",
 		Command:     "git status --short --branch",
 	}
 	embed := buildEmbed(entry, nil, false)
@@ -40,7 +40,7 @@ func TestBuildEmbedFencesPurposeCwdAndCommand(t *testing.T) {
 	}
 
 	cwd := fieldByName(t, embed, "cwd")
-	if cwd.Value != "`/home/kts_sz/repos/purrmit`" {
+	if cwd.Value != "`/srv/repos/purrmit`" {
 		t.Errorf("cwd is not inline code: %q", cwd.Value)
 	}
 
