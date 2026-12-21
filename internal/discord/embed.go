@@ -62,7 +62,7 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 	if strings.TrimSpace(description) == "" {
 		description = "（説明なし）"
 	}
-	description = truncateRunes(description, embedMaxDescription)
+	description = fencedBlock("", truncateRunes(neutralizeFences(description), embedMaxDescription-8))
 
 	expires := e.ExpiresAt
 	if expires.IsZero() {
@@ -109,7 +109,7 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 		add("結果", detail, false)
 	}
 	add("ターゲット", e.TargetName, true)
-	add("cwd", e.Cwd, false)
+	add("cwd", inlineCode(e.Cwd), false)
 	add("期限", expiry, true)
 
 	// Reserve space for the base fields above before adding long command or
@@ -118,14 +118,15 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 	if budget < 0 {
 		budget = 0
 	}
-	addLong := func(name, value string) {
+	addLong := func(name, value, lang string) {
 		if value == "" {
 			return
 		}
 		if len(fields) >= embedMaxFields {
 			return
 		}
-		chunks := splitRunes(value, embedMaxFieldValue)
+		overhead := len("```") + len(lang) + 1 + 1 + len("```")
+		chunks := splitRunes(neutralizeFences(value), embedMaxFieldValue-overhead)
 		for i, chunk := range chunks {
 			if len(fields) >= embedMaxFields {
 				break
@@ -135,35 +136,37 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 				fieldName = name + "（続き）"
 			}
 			fieldName = truncateRunes(fieldName, embedMaxFieldName)
-			cost := runeLen(fieldName) + runeLen(chunk)
+			fieldValue := fencedBlock(lang, chunk)
+			cost := runeLen(fieldName) + runeLen(fieldValue)
 			if cost > budget {
 				// Truncate the last chunk that fits and mark that the rest
 				// was omitted, as required by Discord's embed limits.
 				suffix := "…（以下省略）"
-				room := budget - runeLen(fieldName) - runeLen(suffix)
+				room := budget - runeLen(fieldName) - overhead - runeLen(suffix)
 				if room > 0 {
-					fields = append(fields, EmbedField{Name: fieldName, Value: truncateRunes(chunk, room) + suffix})
-					used += runeLen(fieldName) + runeLen(fields[len(fields)-1].Value)
+					fieldValue = fencedBlock(lang, truncateRunes(chunk, room)+suffix)
+					fields = append(fields, EmbedField{Name: fieldName, Value: fieldValue})
+					used += runeLen(fieldName) + runeLen(fieldValue)
 					budget = 0
 				}
 				break
 			}
-			fields = append(fields, EmbedField{Name: fieldName, Value: chunk})
+			fields = append(fields, EmbedField{Name: fieldName, Value: fieldValue})
 			used += cost
 			budget -= cost
 		}
 	}
 
 	if protocol.IsFileKind(e.Kind) {
-		addLong("ファイル操作", e.Kind+" "+e.Path)
+		add("ファイル操作", e.Kind+" "+inlineCode(e.Path), false)
 		if e.Content != "" {
-			addLong("新しい内容", e.Content)
+			addLong("新しい内容", e.Content, "")
 		}
 		if e.Patch != "" {
-			addLong("patch", e.Patch)
+			addLong("patch", e.Patch, "diff")
 		}
 	}
-	addLong("コマンド", e.Command)
+	addLong("コマンド", e.Command, "sh")
 
 	if len(fields) > embedMaxFields {
 		fields = fields[:embedMaxFields]
@@ -174,6 +177,28 @@ func buildEmbed(e approval.Entry, res *approval.Resolution) Embed {
 		Color:       color,
 		Fields:      fields,
 	}
+}
+
+// fencedBlock wraps s in a Markdown code fence for the given language
+// (an empty language gives a plain fence), so the value renders in
+// monospace with line breaks preserved.
+func fencedBlock(lang, s string) string {
+	return "```" + lang + "\n" + s + "\n```"
+}
+
+// inlineCode renders s as inline code. Empty input stays empty so the
+// caller can substitute a placeholder of its own.
+func inlineCode(s string) string {
+	if s == "" {
+		return ""
+	}
+	return "`" + strings.ReplaceAll(s, "`", "'") + "`"
+}
+
+// neutralizeFences breaks up triple backticks inside a value so the
+// content cannot close the surrounding code fence early.
+func neutralizeFences(s string) string {
+	return strings.ReplaceAll(s, "```", "` ` `")
 }
 
 func resolutionStatus(kind approval.OutcomeKind) string {
