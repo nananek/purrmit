@@ -79,7 +79,6 @@ type mode int
 
 const (
 	modeNormal mode = iota
-	modeInputReason
 	modeInputQuestion
 	modeConfirmKill
 	modeConfirmExit
@@ -376,7 +375,7 @@ func (m *Model) HandleKey(k Key) {
 	displayedID := m.selected[displayedTab]
 	m.Refresh()
 	switch m.mode {
-	case modeInputReason, modeInputQuestion:
+	case modeInputQuestion:
 		m.handleInputKey(k)
 		return
 	case modeConfirmKill:
@@ -476,15 +475,6 @@ func (m *Model) handleNormalRune(tab Tab, id string, r rune) {
 			m.setDoneStatus("拒否しました")
 		}
 		m.Refresh()
-	case 'r':
-		e, ok := m.requirePending(tab, id)
-		if !ok {
-			return
-		}
-		m.mode = modeInputReason
-		m.input = nil
-		m.inputID = e.ID
-		m.clearStatus()
 	case 'q':
 		e, ok := m.requirePending(tab, id)
 		if !ok {
@@ -576,30 +566,18 @@ func (m *Model) handleInputKey(k Key) {
 			m.setStatus("選択中のリクエストは終了しました")
 			return
 		}
-		if m.mode == modeInputQuestion {
-			if strings.TrimSpace(text) == "" {
-				m.setStatus("質問文を入力してください")
-				return
-			}
-			if err := m.ctrl.Decide(e.ID, approval.DecisionQuestion, text); err != nil {
-				m.setStatus("質問を送れませんでした: " + err.Error())
-				return
-			}
-			m.mode = modeNormal
-			m.input = nil
-			m.inputID = ""
-			m.setDoneStatus("質問を送りました")
-			m.Refresh()
+		if strings.TrimSpace(text) == "" {
+			m.setStatus("質問文を入力してください")
 			return
 		}
-		if err := m.ctrl.Decide(e.ID, approval.DecisionDeny, text); err != nil {
-			m.setStatus("拒否できませんでした: " + err.Error())
+		if err := m.ctrl.Decide(e.ID, approval.DecisionQuestion, text); err != nil {
+			m.setStatus("質問を送れませんでした: " + err.Error())
 			return
 		}
 		m.mode = modeNormal
 		m.input = nil
 		m.inputID = ""
-		m.setDoneStatus("拒否しました")
+		m.setDoneStatus("質問を送りました")
 		m.Refresh()
 	case KeyRune:
 		r := k.Rune
@@ -1285,11 +1263,8 @@ func (m *Model) drawStatus(s *Screen, l layout) {
 	}
 	text := ""
 	switch m.mode {
-	case modeInputReason, modeInputQuestion:
-		prompt := "拒否理由: "
-		if m.mode == modeInputQuestion {
-			prompt = "質問: "
-		}
+	case modeInputQuestion:
+		prompt := "質問: "
 		input := Sanitize(string(m.input))
 		avail := innerW - StringWidth(prompt) - 1
 		if avail < 0 {
@@ -1399,7 +1374,6 @@ func (m *Model) drawHelp(s *Screen, w, h int) {
 		"PgUp/PgDn  選んだ項目の詳細をスクロールする",
 		"y          選んだ待ちリクエストを認可する",
 		"n          選んだ待ちリクエストを拒否する",
-		"r          理由を 1 行入力して拒否する",
 		"q          質問を 1 行入力してエージェントへ返す",
 		"Ctrl+C     選んだ実行中のコマンドへ SIGINT を送る",
 		"K          確認のうえ実行中のコマンドへ SIGKILL を送る",

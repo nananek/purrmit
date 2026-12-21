@@ -299,8 +299,8 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 			return fmt.Errorf("%w: allow must not include text", ErrInvalidText)
 		}
 	case DecisionDeny:
-		if err := protocol.ValidateReasonText(text); err != nil {
-			return fmt.Errorf("%w: %v", ErrInvalidText, err)
+		if text != "" {
+			return fmt.Errorf("%w: deny must not include text", ErrInvalidText)
 		}
 	case DecisionQuestion:
 		if err := protocol.ValidateQuestionText(text); err != nil {
@@ -324,13 +324,13 @@ func (q *Queue) Decide(id string, decision Decision, text string) error {
 
 	switch decision {
 	case DecisionDeny:
-		item.outcome <- Outcome{Kind: OutcomeDeny, ID: id, Reason: text}
-		q.logDecisionLocked(id, "denied", text, "", now)
+		item.outcome <- Outcome{Kind: OutcomeDeny, ID: id}
+		q.logDecisionLocked(id, "denied", "", "", now)
 		q.mu.Unlock()
 		q.notifyResolved(expired)
 		q.notifyResolved([]resolvedEvent{{
 			entry:      item.entry,
-			resolution: Resolution{Kind: OutcomeDeny, Reason: text, At: now},
+			resolution: Resolution{Kind: OutcomeDeny, At: now},
 		}})
 		return nil
 	case DecisionQuestion:

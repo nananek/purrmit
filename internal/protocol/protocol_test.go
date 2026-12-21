@@ -153,7 +153,7 @@ func TestEventEncoding(t *testing.T) {
 	}{
 		{"pending", NewPending("abc", "2026-12-19T10:30:00Z"), map[string]any{"event": "pending", "id": "abc", "expires_at": "2026-12-19T10:30:00Z", "guide": ShortGuide}},
 		{"approved", NewApproved("abc"), map[string]any{"event": "approved", "id": "abc"}},
-		{"denied", NewDenied("abc", "理由"), map[string]any{"event": "denied", "id": "abc", "reason": "理由"}},
+		{"denied", NewDenied("abc"), map[string]any{"event": "denied", "id": "abc", "reason": ""}},
 		{"question", NewQuestion("abc", "なぜ？"), map[string]any{"event": "question", "id": "abc", "question": "なぜ？"}},
 		{"timeout", NewTimeout("abc"), map[string]any{"event": "timeout", "id": "abc", "phase": "approval"}},
 		{"stdout", NewData("stdout", []byte("hello\n")), map[string]any{"event": "stdout", "data": base64.StdEncoding.EncodeToString([]byte("hello\n"))}},
@@ -253,7 +253,7 @@ func TestHelloGuideMentionsEssentials(t *testing.T) {
 	}
 }
 
-func TestQuestionAndReasonValidation(t *testing.T) {
+func TestQuestionValidation(t *testing.T) {
 	if err := ValidateQuestionText(""); err == nil {
 		t.Fatal("blank question must be rejected")
 	}
@@ -268,15 +268,6 @@ func TestQuestionAndReasonValidation(t *testing.T) {
 	}
 	if err := ValidateQuestionText("理由を教えてください"); err != nil {
 		t.Fatalf("valid question rejected: %v", err)
-	}
-	if err := ValidateReasonText(""); err != nil {
-		t.Fatalf("empty reason must be allowed: %v", err)
-	}
-	if err := ValidateReasonText("a\r\nb"); err == nil {
-		t.Fatal("multiline reason must be rejected")
-	}
-	if err := ValidateReasonText(strings.Repeat("a", 4097)); err == nil {
-		t.Fatal("long reason must be rejected")
 	}
 }
 

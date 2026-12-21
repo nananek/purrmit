@@ -448,7 +448,7 @@ func (s *Server) processRequest(session ssh.Channel, raw net.Conn, connClosed <-
 
 	switch outcome.Kind {
 	case approval.OutcomeDeny:
-		_ = writeEvent(session, protocol.NewDenied(outcome.ID, outcome.Reason))
+		_ = writeEvent(session, protocol.NewDenied(outcome.ID))
 		sendExitStatus(session, 1)
 	case approval.OutcomeQuestion:
 		_ = writeEvent(session, protocol.NewQuestion(outcome.ID, outcome.Question))

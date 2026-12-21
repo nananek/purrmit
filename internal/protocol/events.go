@@ -23,8 +23,10 @@ type ApprovedEvent struct {
 }
 
 type DeniedEvent struct {
-	Event  string `json:"event"`
-	ID     string `json:"id"`
+	Event string `json:"event"`
+	ID    string `json:"id"`
+	// Reason is kept on the wire for compatibility with older agents
+	// and is always empty. User text is sent only through QuestionEvent.
 	Reason string `json:"reason"`
 }
 
@@ -66,8 +68,8 @@ func NewApproved(id string) ApprovedEvent {
 	return ApprovedEvent{Event: "approved", ID: id}
 }
 
-func NewDenied(id, reason string) DeniedEvent {
-	return DeniedEvent{Event: "denied", ID: id, Reason: reason}
+func NewDenied(id string) DeniedEvent {
+	return DeniedEvent{Event: "denied", ID: id}
 }
 
 func NewQuestion(id, question string) QuestionEvent {

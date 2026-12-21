@@ -499,35 +499,19 @@ func TestModelDecisionsInputAndConfirm(t *testing.T) {
 	ctrl.pending = append(ctrl.pending, testEntry("p3"), testEntry("p4"))
 	m.Refresh()
 
-	// r enters reason input, supports backspace, Enter denies with text.
+	// r no longer starts an input or decides.
 	m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
-	if m.mode != modeInputReason {
-		t.Fatalf("mode = %v", m.mode)
-	}
-	for _, r := range "りゆう" {
-		m.HandleKey(Key{Kind: KeyRune, Rune: r})
-	}
-	m.HandleKey(Key{Kind: KeyBackspace})
-	m.HandleKey(Key{Kind: KeyRune, Rune: 'い'})
-	s := m.Render(80, 24)
-	if !strings.Contains(screenRow(s, 21), "拒否理由: りゆい") {
-		t.Fatalf("input line = %q", screenRow(s, 21))
-	}
-	m.HandleKey(Key{Kind: KeyEnter})
-	if len(ctrl.decisions) != 3 || ctrl.decisions[2] != (decisionCall{id: "p3", d: approval.DecisionDeny, text: "りゆい"}) {
-		t.Fatalf("decisions = %+v", ctrl.decisions)
-	}
-	if m.mode != modeNormal {
-		t.Fatalf("mode after enter = %v", m.mode)
+	if m.mode != modeNormal || len(ctrl.decisions) != 2 {
+		t.Fatalf("r key: mode=%v decisions=%d", m.mode, len(ctrl.decisions))
 	}
 
 	// q requires non-blank text, then asks a question.
 	m.HandleKey(Key{Kind: KeyRune, Rune: 'q'})
 	m.HandleKey(Key{Kind: KeyEnter})
-	if len(ctrl.decisions) != 3 {
+	if len(ctrl.decisions) != 2 {
 		t.Fatal("blank question must not be sent")
 	}
-	s = m.Render(80, 24)
+	s := m.Render(80, 24)
 	if !strings.Contains(screenRow(s, 22), "質問文を入力してください") {
 		t.Fatalf("blank question status not shown: %q", screenRow(s, 22))
 	}
@@ -535,17 +519,17 @@ func TestModelDecisionsInputAndConfirm(t *testing.T) {
 		m.HandleKey(Key{Kind: KeyRune, Rune: r})
 	}
 	m.HandleKey(Key{Kind: KeyEnter})
-	if len(ctrl.decisions) != 4 || ctrl.decisions[3] != (decisionCall{id: "p4", d: approval.DecisionQuestion, text: "なぜ？"}) {
+	if len(ctrl.decisions) != 3 || ctrl.decisions[2] != (decisionCall{id: "p3", d: approval.DecisionQuestion, text: "なぜ？"}) {
 		t.Fatalf("decisions = %+v", ctrl.decisions)
 	}
 
 	// Esc cancels input without deciding.
 	ctrl.pending = append(ctrl.pending, testEntry("p5"))
 	m.Refresh()
-	m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
+	m.HandleKey(Key{Kind: KeyRune, Rune: 'q'})
 	m.HandleKey(Key{Kind: KeyRune, Rune: 'x'})
 	m.HandleKey(Key{Kind: KeyEsc})
-	if m.mode != modeNormal || len(ctrl.decisions) != 4 {
+	if m.mode != modeNormal || len(ctrl.decisions) != 3 {
 		t.Fatalf("esc input: mode=%v decisions=%d", m.mode, len(ctrl.decisions))
 	}
 
@@ -639,7 +623,7 @@ func TestModelDoesNotRetargetDecisionAfterSelectionDisappears(t *testing.T) {
 		ctrl := &fakeController{pending: []approval.Entry{testEntry("A"), testEntry("B")}}
 		m := NewModel(ctrl, fixedNow)
 		m.Refresh()
-		m.HandleKey(Key{Kind: KeyRune, Rune: 'r'})
+		m.HandleKey(Key{Kind: KeyRune, Rune: 'q'})
 		ctrl.mu.Lock()
 		ctrl.pending = []approval.Entry{testEntry("B")}
 		ctrl.mu.Unlock()
@@ -699,7 +683,7 @@ func TestModelHelpOverlayAndErrors(t *testing.T) {
 	}
 
 	// The bottom button line must fit in 80 columns in every mode.
-	for _, mode := range []mode{modeNormal, modeInputReason, modeInputQuestion, modeConfirmKill, modeConfirmExit} {
+	for _, mode := range []mode{modeNormal, modeInputQuestion, modeConfirmKill, modeConfirmExit} {
 		for _, tab := range []Tab{TabPending, TabRunning} {
 			m.mode = mode
 			m.active = tab

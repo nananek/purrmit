@@ -290,11 +290,11 @@ func TestDenyAndQuestionSingleUse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := q.Decide("deny1", DecisionDeny, "理由あり"); err != nil {
+	if err := q.Decide("deny1", DecisionDeny, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := <-p.Outcome
-	if out.Kind != OutcomeDeny || out.Reason != "理由あり" {
+	if out.Kind != OutcomeDeny || out.Reason != "" {
 		t.Fatalf("outcome = %+v", out)
 	}
 	if err := q.Decide("deny1", DecisionAllow, ""); !errors.Is(err, ErrNotPending) {
@@ -329,6 +329,11 @@ func TestDenyAndQuestionSingleUse(t *testing.T) {
 	for _, r := range recs {
 		if r["type"] == "decision" {
 			decisions = append(decisions, r["decision"].(string))
+			if r["decision"] == "denied" {
+				if _, ok := r["reason"]; ok {
+					t.Fatalf("user deny audit record has reason: %v", r)
+				}
+			}
 		}
 	}
 	if len(decisions) != 2 || decisions[0] != "denied" || decisions[1] != "question" {
@@ -354,14 +359,14 @@ func TestDecisionTextValidation(t *testing.T) {
 	if err := q.Decide("id", DecisionQuestion, strings.Repeat("a", 4097)); !errors.Is(err, ErrInvalidText) {
 		t.Fatalf("long question = %v", err)
 	}
-	if err := q.Decide("id", DecisionDeny, "a\nb"); !errors.Is(err, ErrInvalidText) {
-		t.Fatalf("multiline reason = %v", err)
+	if err := q.Decide("id", DecisionDeny, "理由"); !errors.Is(err, ErrInvalidText) {
+		t.Fatalf("deny with text = %v", err)
 	}
 	if len(q.Pending()) != 1 {
 		t.Fatal("invalid decisions must leave the request pending")
 	}
 	if err := q.Decide("id", DecisionDeny, ""); err != nil {
-		t.Fatalf("empty reason deny should be allowed: %v", err)
+		t.Fatalf("empty deny should be allowed: %v", err)
 	}
 }
 
@@ -488,9 +493,6 @@ func TestConcurrentDecisionIsSingleUse(t *testing.T) {
 			text := ""
 			if d == DecisionQuestion {
 				text = "質問"
-			}
-			if d == DecisionDeny {
-				text = "理由"
 			}
 			errs[i] = q.Decide("race", d, text)
 		}(i, d)

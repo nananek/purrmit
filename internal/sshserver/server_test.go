@@ -351,7 +351,7 @@ func TestSSHDenyQuestionAndTimeoutDoNotRun(t *testing.T) {
 		timeout    time.Duration
 		wantReason string
 	}{
-		{name: "deny", decision: approval.DecisionDeny, text: "やめましょう", wantEvent: "denied", wantReason: "やめましょう"},
+		{name: "deny", decision: approval.DecisionDeny, wantEvent: "denied", wantReason: ""},
 		{name: "question", decision: approval.DecisionQuestion, text: "なぜ必要ですか？", wantEvent: "question", wantReason: "なぜ必要ですか？"},
 		{name: "timeout", timeout: 80 * time.Millisecond, wantEvent: "timeout"},
 	}
@@ -373,8 +373,8 @@ func TestSSHDenyQuestionAndTimeoutDoNotRun(t *testing.T) {
 			if ev == nil {
 				t.Fatalf("missing %s event: %v", tc.wantEvent, eventNames(events))
 			}
-			if tc.wantEvent == "denied" && ev["reason"] != tc.wantReason {
-				t.Fatalf("denied reason = %v", ev["reason"])
+			if tc.wantEvent == "denied" && ev["reason"] != "" {
+				t.Fatalf("denied reason = %v, want empty", ev["reason"])
 			}
 			if tc.wantEvent == "question" && ev["question"] != tc.wantReason {
 				t.Fatalf("question = %v", ev["question"])
@@ -941,7 +941,7 @@ func TestSSHFileCommands(t *testing.T) {
 
 func TestSSHFileCommandDeniedDoesNotTouchFile(t *testing.T) {
 	env := newTestEnv(t, 0, 0)
-	env.setPolicy(func(q *approval.Queue) { decidePendingOnce(q, approval.DecisionDeny, "やめましょう") })
+	env.setPolicy(func(q *approval.Queue) { decidePendingOnce(q, approval.DecisionDeny, "") })
 	client := mustDial(t, env)
 	dir := t.TempDir()
 	b, _ := json.Marshal(map[string]any{

@@ -17,7 +17,6 @@ const (
 	mouseActionNone mouseAction = iota
 	mouseActionApprove
 	mouseActionDeny
-	mouseActionReason
 	mouseActionQuestion
 	mouseActionInterrupt
 	mouseActionKill
@@ -71,7 +70,7 @@ func (m *Model) hoverOnRow(id string) bool {
 // thing, so the keyboard operation stays discoverable.
 func (m *Model) buttons() []mouseButton {
 	switch m.mode {
-	case modeInputReason, modeInputQuestion:
+	case modeInputQuestion:
 		return []mouseButton{
 			{"[Enter 確定]", mouseActionInputConfirm},
 			{"[Esc 取り消し]", mouseActionInputCancel},
@@ -100,7 +99,6 @@ func (m *Model) buttons() []mouseButton {
 	return []mouseButton{
 		{"[y 認可]", mouseActionApprove},
 		{"[n 拒否]", mouseActionDeny},
-		{"[r 理由]", mouseActionReason},
 		{"[q 質問]", mouseActionQuestion},
 		{"[? ヘルプ]", mouseActionHelp},
 		{"[Esc 終了]", mouseActionExit},
@@ -110,7 +108,7 @@ func (m *Model) buttons() []mouseButton {
 // buttonHint is the non-clickable text after the buttons.
 func (m *Model) buttonHint() string {
 	switch m.mode {
-	case modeInputReason, modeInputQuestion:
+	case modeInputQuestion:
 		if m.status != "" {
 			return Sanitize(m.status)
 		}
@@ -332,8 +330,6 @@ func (m *Model) runMouseAction(press *mousePress) {
 		m.handleNormalRune(press.tab, press.id, 'y')
 	case mouseActionDeny:
 		m.handleNormalRune(press.tab, press.id, 'n')
-	case mouseActionReason:
-		m.handleNormalRune(press.tab, press.id, 'r')
 	case mouseActionQuestion:
 		m.handleNormalRune(press.tab, press.id, 'q')
 	case mouseActionKill:
