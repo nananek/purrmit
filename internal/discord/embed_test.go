@@ -68,13 +68,55 @@ func TestBuildEmbedLongCommandStaysWithinFieldLimit(t *testing.T) {
 		}
 		if strings.HasPrefix(f.Name, "コマンド") {
 			found++
+			if f.Name != "コマンド" {
+				t.Errorf("unexpected command continuation field: %q", f.Name)
+			}
 			if !strings.HasPrefix(f.Value, "```sh\n") || !strings.HasSuffix(f.Value, "\n```") {
-				t.Errorf("split command chunk is not fenced")
+				t.Errorf("command is not fenced: %q", f.Value)
+			}
+			inner := strings.TrimSuffix(strings.TrimPrefix(f.Value, "```sh\n"), "\n```")
+			if strings.Contains(inner, "```") {
+				t.Errorf("command field contains an inner fence: %q", f.Value)
+			}
+			if !strings.Contains(inner, "…（以下省略）") {
+				t.Errorf("truncated command is missing the omission marker: %q", f.Value)
 			}
 		}
 	}
-	if found < 2 {
-		t.Errorf("long command should split into multiple fields, got %d", found)
+	if found != 1 {
+		t.Errorf("long command should emit exactly one field, got %d", found)
+	}
+}
+
+func TestBuildEmbedShortCommandFitsInSingleField(t *testing.T) {
+	command := "git status --short --branch"
+	entry := approval.Entry{
+		Explanation: "目的: テストです。",
+		TargetName:  "local",
+		Cwd:         "/tmp",
+		Command:     command,
+	}
+	embed := buildEmbed(entry, nil)
+	found := 0
+	for _, f := range embed.Fields {
+		if strings.HasPrefix(f.Name, "コマンド") {
+			found++
+			if f.Name != "コマンド" {
+				t.Errorf("unexpected command continuation field: %q", f.Name)
+			}
+			if f.Value != "```sh\n"+command+"\n```" {
+				t.Errorf("short command was not preserved verbatim: %q", f.Value)
+			}
+			if strings.Contains(f.Value, "…（以下省略）") {
+				t.Errorf("short command should not be truncated: %q", f.Value)
+			}
+			if runeLen(f.Value) > embedMaxFieldValue {
+				t.Errorf("command field exceeds limit: %d", runeLen(f.Value))
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("short command should emit exactly one field, got %d", found)
 	}
 }
 
