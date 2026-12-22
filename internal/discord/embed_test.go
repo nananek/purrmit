@@ -231,12 +231,12 @@ func TestBuildEmbedResolutionReasons(t *testing.T) {
 		Command:     "echo hi",
 	}
 
-	denied := buildEmbed(entry, &approval.Resolution{Kind: approval.OutcomeDeny})
+	denied := buildEmbed(entry, &approval.Resolution{Kind: approval.OutcomeDeny}, false)
 	if got := fieldByName(t, denied, "結果").Value; got != "拒否済み" {
 		t.Errorf("denied result = %q, want %q", got, "拒否済み")
 	}
 
-	startErr := buildEmbed(entry, &approval.Resolution{Kind: approval.OutcomeStartError, Reason: "start failed"})
+	startErr := buildEmbed(entry, &approval.Resolution{Kind: approval.OutcomeStartError, Reason: "start failed"}, false)
 	if got := fieldByName(t, startErr, "結果").Value; got != "実行を開始できませんでした\nstart failed" {
 		t.Errorf("start error result = %q", got)
 	}
